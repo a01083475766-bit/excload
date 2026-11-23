@@ -25,7 +25,6 @@ import {
   type CourierDownloadBundleListRefreshSignal,
 } from '@/app/lib/order-integration/courier-download/courier-download-bundle-list-refresh';
 import { useUserStore } from '@/app/store/userStore';
-import { isTextConvertUsageExemptEmail } from '@/app/lib/text-convert-usage-exempt';
 import { useExcelFileUnlock } from '@/app/hooks/useExcelFileUnlock';
 import { ExcelUnlockCancelledError } from '@/app/lib/excel/protected-file-types';
 import { extractTextFromImage } from '@/app/unified-input/adapters/ImageToTextAdapter';
@@ -700,8 +699,7 @@ export default function OrderIntegrationHub() {
       showError('로그인이 필요합니다.');
       return;
     }
-    const skipTextUsage = isTextConvertUsageExemptEmail(user.email);
-    if (!skipTextUsage && user.points < 1) {
+    if (user.points < 1) {
       showError('사용량이 부족합니다.');
       return;
     }
@@ -728,13 +726,6 @@ export default function OrderIntegrationHub() {
         },
       });
 
-      if (!skipTextUsage) {
-        const pointsOk = await deductHubConvertPoints(Math.max(1, trimmed.length), 'text');
-        if (!pointsOk) {
-          throw new Error('사용량 차감에 실패했습니다. 잔여 사용량을 확인해 주세요.');
-        }
-        void fetchUser();
-      }
       nextTextSalesChannelRef.current = null;
 
       const { added, skipped } = appendPreview(result.previewRows, result.courierHeaders, bridge);
@@ -754,6 +745,10 @@ export default function OrderIntegrationHub() {
         );
       }
       openTextReview(trimmed, result.previewRows, bridge, result.courierHeaders);
+      const usageAmount = Math.max(1, trimmed.length);
+      void deductHubConvertPoints(usageAmount, 'text').then((pointsOk) => {
+        if (pointsOk) void fetchUser();
+      });
     } catch (error) {
       setStatusLabel(null);
       showError(error instanceof Error ? error.message : '텍스트 변환 중 오류가 발생했습니다.');
