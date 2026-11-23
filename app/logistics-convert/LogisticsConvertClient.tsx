@@ -91,7 +91,6 @@ import {
 } from '@/app/lib/history-input-sources';
 import { useUserStore, type Plan } from '@/app/store/userStore';
 import { shouldChargeDownloadPoints, hasProEntitlementClient } from '@/app/lib/feedback-event/client';
-import { isTextConvertUsageExemptEmail } from '@/app/lib/text-convert-usage-exempt';
 import { useAuthAssetsReady } from '@/app/hooks/useAuthAssetsReady';
 import { isExcloudPipelineDebugClient } from '@/app/lib/excloud-pipeline-debug';
 import { FREE_TEXT_INPUT_MAX_CHARS } from '@/app/lib/plan-limits';
@@ -4818,18 +4817,6 @@ export function LogisticsConvertClient({
   };
 
   // 텍스트 물류 주문 변환 처리 (실제 변환 로직)
-  const rollbackTextConvertPreviewRows = useCallback((rowIds: string[]) => {
-    if (rowIds.length === 0) return;
-    const idSet = new Set(rowIds);
-    setPreviewRows((prev) => prev.filter((row) => !idSet.has(row.rowId)));
-    setOrderStandardRowsByRowId((prev) => pruneOrderSnapshotsForRowIds(prev, idSet));
-    setNewRows((prev) => {
-      const updated = new Set(prev);
-      rowIds.forEach((id) => updated.delete(id));
-      return updated;
-    });
-  }, []);
-
   const handleTextConvert = async () => {
     if (textConvertInFlightRef.current || isProcessingTextImage || textConvertReviewModal !== null) {
       return;
@@ -4862,13 +4849,11 @@ export function LogisticsConvertClient({
         return;
       }
 
-      if (!isTextConvertUsageExemptEmail(user.email) && user.points < 1) {
+      if (user.points < 1) {
         setErrorMessageTextImage('사용량이 부족합니다');
         return;
       }
     }
-
-    const skipTextUsage = !trialMode && isTextConvertUsageExemptEmail(user?.email);
 
     textConvertInFlightRef.current = true;
     setIsProcessingTextImage(true);
@@ -4930,7 +4915,7 @@ export function LogisticsConvertClient({
 
         const effectiveMappedBaseHeaders = buildEffectiveMappedBaseHeaders(activeTemplateBridgeFile);
         setTextInput('');
-        setTextConvertPointsPending(!skipTextUsage);
+        setTextConvertPointsPending(false);
         setTextConvertReviewModal({
           originalText: trimmed,
           rows: buildTextConvertReviewRows(
@@ -4941,34 +4926,7 @@ export function LogisticsConvertClient({
             effectiveMappedBaseHeaders,
           ),
         });
-
-        if (skipTextUsage) return;
-
-        const rowIdsToRollback = newRowIds;
-        void (async () => {
-          let pendingReleasedByTimeout = false;
-          const pendingReleaseTimer = window.setTimeout(() => {
-            pendingReleasedByTimeout = true;
-            setTextConvertPointsPending(false);
-            void fetchUser();
-          }, 15_000);
-
-          const pointsDeducted = await usePoints(textLength, 'text', {
-            redirectOnAuthRequired: false,
-          });
-          window.clearTimeout(pendingReleaseTimer);
-          if (!pointsDeducted) {
-            if (!pendingReleasedByTimeout) {
-              rollbackTextConvertPreviewRows(rowIdsToRollback);
-              setTextConvertReviewModal(null);
-            } else {
-              void fetchUser();
-            }
-            setTextConvertPointsPending(false);
-            return;
-          }
-          setTextConvertPointsPending(false);
-        })();
+        void usePoints(textLength, 'text', { redirectOnAuthRequired: false });
         return;
       }
 
@@ -5010,7 +4968,7 @@ export function LogisticsConvertClient({
       }
 
       setTextInput('');
-      setTextConvertPointsPending(!skipTextUsage);
+      setTextConvertPointsPending(false);
       setTextConvertReviewModal({
         originalText: trimmed,
         rows: buildTextConvertReviewRows(
@@ -5020,34 +4978,7 @@ export function LogisticsConvertClient({
           templateBridgeFile?.mappedBaseHeaders,
         ),
       });
-
-      if (skipTextUsage) return;
-
-      const rowIdsToRollback = appendResult.newRowIds;
-      void (async () => {
-        let pendingReleasedByTimeout = false;
-        const pendingReleaseTimer = window.setTimeout(() => {
-          pendingReleasedByTimeout = true;
-          setTextConvertPointsPending(false);
-          void fetchUser();
-        }, 15_000);
-
-        const pointsDeducted = await usePoints(textLength, 'text', {
-          redirectOnAuthRequired: false,
-        });
-        window.clearTimeout(pendingReleaseTimer);
-        if (!pointsDeducted) {
-          if (!pendingReleasedByTimeout) {
-            rollbackTextConvertPreviewRows(rowIdsToRollback);
-            setTextConvertReviewModal(null);
-          } else {
-            void fetchUser();
-          }
-          setTextConvertPointsPending(false);
-          return;
-        }
-        setTextConvertPointsPending(false);
-      })();
+      void usePoints(textLength, 'text', { redirectOnAuthRequired: false });
     } catch (error) {
       console.error('[LogisticsConvertPage] 텍스트 물류 주문 변환 중 오류:', error);
       const noticeKind = resolveNormalizeQualityNotice(error, isLikelyClientNetworkError);
