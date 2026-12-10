@@ -37,7 +37,6 @@ export default function PricingPage() {
         '월 주문량이 많지 않은 개인 판매자',
       ],
       popular: false,
-      showVat: false,
     },
     {
       planKey: 'monthly' as const,
@@ -59,7 +58,6 @@ export default function PricingPage() {
         '반복되는 주문 정리 작업을 자동화하여 시간을 절약하고 싶은 분',
       ],
       popular: true,
-      showVat: true,
     },
     {
       planKey: 'yearly' as const,
@@ -68,7 +66,7 @@ export default function PricingPage() {
       period: '년',
       description: '장기 이용자를 위한 연간 플랜',
       features: [
-        '20% 할인',
+        '2개월분 할인',
         paidMonthlyFeature,
         '텍스트 변환 시 글자 수만큼 포인트 차감',
         '엑셀 다운로드 무제한',
@@ -84,7 +82,6 @@ export default function PricingPage() {
         '매달 꾸준히 주문을 처리하는 온라인 판매자 또는 사업자',
       ],
       popular: false,
-      showVat: true,
     },
   ];
 
@@ -233,9 +230,6 @@ export default function PricingPage() {
                       </span>
                     )}
                   </div>
-                  {plan.showVat && (
-                    <span className="text-xs text-zinc-500">(VAT 별도)</span>
-                  )}
                 </div>
               </div>
 

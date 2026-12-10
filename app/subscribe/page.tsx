@@ -35,7 +35,7 @@ const PAID_PLAN_OPTIONS = [
     name: '연간',
     price: 40000,
     period: '년',
-    badge: '20% 할인',
+    badge: '2개월분 할인',
     description: paidMonthlyUsageLabel,
   },
 ];
@@ -79,6 +79,7 @@ function PaidPlanCheckout({ planKey }: { planKey: 'monthly' | 'yearly' }) {
   const [termsAgreed, setTermsAgreed] = useState(false);
   const [pendingPlanChange, setPendingPlanChange] = useState<PendingPlanChangeInfo | null>(null);
   const [nextBillingLabel, setNextBillingLabel] = useState<string | null>(null);
+  const [refundReviewLocked, setRefundReviewLocked] = useState(false);
   const [nowMs] = useState(() => Date.now());
 
   const billingCycleText = planKey === 'yearly' ? '연 단위' : '월 단위';
@@ -96,7 +97,8 @@ function PaidPlanCheckout({ planKey }: { planKey: 'monthly' | 'yearly' }) {
     tossLoading ||
     tossChargeLoading ||
     scheduleLoading ||
-    paidCheckoutBlocked;
+    paidCheckoutBlocked ||
+    refundReviewLocked;
   const isPlanChangeTarget =
     hasPaidPlan && currentPlanKey !== null && currentPlanKey !== planKey;
   const targetPlanLabel = planKey === 'yearly' ? '연간' : '프로(월간)';
@@ -142,6 +144,7 @@ function PaidPlanCheckout({ planKey }: { planKey: 'monthly' | 'yearly' }) {
     if (authStatus !== 'authenticated') {
       setPendingPlanChange(null);
       setNextBillingLabel(null);
+      setRefundReviewLocked(false);
       return;
     }
     let cancelled = false;
@@ -166,6 +169,11 @@ function PaidPlanCheckout({ planKey }: { planKey: 'monthly' | 'yearly' }) {
         } else {
           setNextBillingLabel(null);
         }
+        const refundRes = await fetch('/api/user/refund-status', { credentials: 'include' });
+        if (refundRes.ok && !cancelled) {
+          const refundData = await refundRes.json();
+          setRefundReviewLocked(Boolean(refundData?.hasPendingRefund));
+        }
       } catch {
         if (!cancelled) {
           setPendingPlanChange(null);
@@ -179,6 +187,10 @@ function PaidPlanCheckout({ planKey }: { planKey: 'monthly' | 'yearly' }) {
 
   const handleSchedulePlanChange = useCallback(async () => {
     if (scheduleLoading || !termsAgreed) return;
+    if (refundReviewLocked) {
+      alert('환불 검토 중에는 플랜 변경을 예약할 수 없습니다. 정기결제 해지 예약은 마이페이지에서 계속할 수 있습니다.');
+      return;
+    }
     const currentName = user?.plan ? getPlanDisplayName(user.plan) : '현재 플랜';
     const applyHint = nextBillingLabel
       ? `${nextBillingLabel}부터`
@@ -229,10 +241,15 @@ function PaidPlanCheckout({ planKey }: { planKey: 'monthly' | 'yearly' }) {
     targetPlanLabel,
     nextBillingLabel,
     fetchUser,
+    refundReviewLocked,
   ]);
 
   const handleTossBillingAuth = useCallback(async () => {
     if (tossLoading || tossChargeLoading) return;
+    if (refundReviewLocked) {
+      alert('환불 검토 중에는 새 구독과 카드 등록을 할 수 없습니다.');
+      return;
+    }
 
     const clientKey =
       process.env.NEXT_PUBLIC_TOSS_CLIENT_KEY?.trim() ||
@@ -279,10 +296,14 @@ function PaidPlanCheckout({ planKey }: { planKey: 'monthly' | 'yearly' }) {
     } finally {
       setTossLoading(false);
     }
-  }, [tossLoading, tossChargeLoading, planKey]);
+  }, [tossLoading, tossChargeLoading, planKey, refundReviewLocked]);
 
   const handleTossCharge = useCallback(async () => {
     if (tossChargeLoading || tossLoading) return;
+    if (refundReviewLocked) {
+      alert('환불 검토 중에는 결제할 수 없습니다.');
+      return;
+    }
 
     try {
       setTossChargeLoading(true);
@@ -331,6 +352,7 @@ function PaidPlanCheckout({ planKey }: { planKey: 'monthly' | 'yearly' }) {
     tossLoading,
     fetchUser,
     scheduleButtonLabel,
+    refundReviewLocked,
   ]);
 
   return (
@@ -409,7 +431,7 @@ function PaidPlanCheckout({ planKey }: { planKey: 'monthly' | 'yearly' }) {
                       <span className="text-xs font-normal text-zinc-500"> / {plan.period}</span>
                     </p>
                     <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-                      VAT 별도 · {plan.description}
+                      {plan.description}
                     </p>
                   </Link>
                 );
@@ -437,7 +459,6 @@ function PaidPlanCheckout({ planKey }: { planKey: 'monthly' | 'yearly' }) {
               </span>
               <span className="text-lg font-bold text-zinc-900 dark:text-zinc-100">
                 ₩{selectedPlan.price.toLocaleString()}
-                <span className="text-xs font-normal text-zinc-500 ml-1">(VAT 별도)</span>
               </span>
             </div>
             {isPlanChangeTarget && nextBillingLabel && (

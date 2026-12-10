@@ -2,6 +2,10 @@ import { NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/auth';
 import { prisma } from '@/app/lib/prisma';
+import { isPaidDbPlan } from '@/app/lib/subscription/plan-change';
+import { isCancelPeriodExpired } from '@/app/lib/subscription/paid-period-expiry';
+import { retireTossBillingKey } from '@/app/lib/toss/retire-billing-key';
+import { hasOpenRefundRequest } from '@/app/lib/toss/execute-refund';
 
 export async function GET() {
   try {
@@ -36,7 +40,7 @@ export async function GET() {
       cardNumberMask: user.tossCardNumberMask || null,
     });
   } catch (error) {
-    console.error('[Toss Card API] error:', error);
+    console.error('[Toss Card API] error', error instanceof Error ? error.name : 'error');
     return NextResponse.json({ error: '결제카드 조회에 실패했습니다.' }, { status: 500 });
   }
 }
@@ -54,6 +58,8 @@ export async function DELETE() {
         id: true,
         plan: true,
         tossBillingKey: true,
+        cancelAtPeriodEnd: true,
+        nextBillingDate: true,
       },
     });
 
@@ -61,7 +67,18 @@ export async function DELETE() {
       return NextResponse.json({ error: '사용자를 찾을 수 없습니다.' }, { status: 404 });
     }
 
-    if (user.plan === 'PRO' || user.plan === 'YEARLY') {
+    if (await hasOpenRefundRequest(user.id)) {
+      return NextResponse.json(
+        {
+          error: '환불 검토 중에는 결제카드를 삭제할 수 없습니다.',
+          code: 'REFUND_IN_PROGRESS',
+        },
+        { status: 409 }
+      );
+    }
+
+    const periodStillOpen = isPaidDbPlan(user.plan) && !isCancelPeriodExpired(user);
+    if (periodStillOpen) {
       return NextResponse.json(
         {
           error:
@@ -73,6 +90,18 @@ export async function DELETE() {
 
     if (!user.tossBillingKey) {
       return NextResponse.json({ ok: true, hasBillingKey: false });
+    }
+
+    const retired = await retireTossBillingKey({
+      userId: user.id,
+      stored: user.tossBillingKey,
+      reason: 'CARD_DELETE',
+    });
+    if (!retired.ok) {
+      return NextResponse.json(
+        { error: '카드 삭제를 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.', code: retired.code },
+        { status: 502 }
+      );
     }
 
     await prisma.$transaction([
@@ -98,7 +127,7 @@ export async function DELETE() {
 
     return NextResponse.json({ ok: true, hasBillingKey: false });
   } catch (error) {
-    console.error('[Toss Card DELETE API] error:', error);
+    console.error('[Toss Card DELETE API] error', error instanceof Error ? error.name : 'error');
     return NextResponse.json({ error: '결제카드 삭제에 실패했습니다.' }, { status: 500 });
   }
 }

@@ -14,6 +14,8 @@ function subtractDays(date: Date, days: number): Date {
 export async function POST(_request: NextRequest) {
   try {
     const body = (await _request.json().catch(() => ({}))) as {
+      paymentId?: string;
+      customerReason?: string;
       bankName?: string;
       accountNumber?: string;
       accountHolder?: string;
@@ -34,35 +36,39 @@ export async function POST(_request: NextRequest) {
       return NextResponse.json({ error: '사용자를 찾을 수 없습니다.' }, { status: 404 });
     }
 
-    const bankName = (body.bankName || '').trim();
-    const accountNumber = (body.accountNumber || '').trim();
-    const accountHolder = (body.accountHolder || '').trim();
-    const replyEmail = (body.replyEmail || '').trim();
-
-    if (!bankName || !accountNumber || !accountHolder || !replyEmail) {
+    const paymentId = (body.paymentId || '').trim();
+    const customerReason = (body.customerReason || '').trim();
+    if (!paymentId || customerReason.length < 2) {
       return NextResponse.json(
-        { error: '환불 신청을 위해 은행명, 계좌번호, 예금주, 회신 이메일을 입력해 주세요.' },
-        { status: 400 }
-      );
-    }
-    if (!replyEmail.includes('@')) {
-      return NextResponse.json(
-        { error: '회신 이메일 형식이 올바르지 않습니다.' },
+        { error: '환불할 결제와 신청 사유를 입력해 주세요.' },
         { status: 400 }
       );
     }
 
     const latestPayment = await prisma.payment.findFirst({
       where: {
+        id: paymentId,
         userId: user.id,
         amount: { gt: 0 },
       },
-      orderBy: { createdAt: 'desc' },
     });
 
     if (!latestPayment) {
       return NextResponse.json(
-        { error: '환불 가능한 최근 결제 내역이 없습니다.' },
+        { error: '본인 결제가 아니거나 환불할 결제를 찾을 수 없습니다.' },
+        { status: 404 }
+      );
+    }
+
+    const isToss = latestPayment.paymentProvider === 'TOSS' || Boolean(latestPayment.tossPaymentKey);
+    const bankName = (body.bankName || '').trim();
+    const accountNumber = (body.accountNumber || '').trim();
+    const accountHolder = (body.accountHolder || '').trim();
+    const replyEmail = (body.replyEmail || '').trim();
+
+    if (!isToss && (!bankName || !accountNumber || !accountHolder || !replyEmail || !replyEmail.includes('@'))) {
+      return NextResponse.json(
+        { error: 'Stripe 환불 신청은 은행명, 계좌번호, 예금주, 회신 이메일이 필요합니다.' },
         { status: 400 }
       );
     }
@@ -70,8 +76,7 @@ export async function POST(_request: NextRequest) {
     const existingRequest = await prisma.refundRequest.findFirst({
       where: {
         userId: user.id,
-        paymentId: latestPayment.id,
-        status: { in: ['REQUESTED', 'APPROVED'] },
+        status: { in: ['REQUESTED', 'APPROVED', 'PROCESSING', 'NEEDS_REVIEW'] },
       },
       orderBy: { createdAt: 'desc' },
       select: { id: true, status: true },
@@ -110,14 +115,15 @@ export async function POST(_request: NextRequest) {
     await prisma.$transaction([
       prisma.refundRequest.create({
         data: {
-          userId: user.id,
-          paymentId: latestPayment.id,
-          type: 'REFUND',
-          status: 'REQUESTED',
-          bankName,
-          accountNumber,
-          accountHolder,
-          reason,
+      userId: user.id,
+      paymentId: latestPayment.id,
+      type: 'REFUND',
+      status: 'REQUESTED',
+      bankName: isToss ? null : bankName,
+      accountNumber: isToss ? null : accountNumber,
+      accountHolder: isToss ? null : accountHolder,
+      customerReason,
+      reason,
         },
       }),
       prisma.pointHistory.create({
@@ -136,8 +142,8 @@ export async function POST(_request: NextRequest) {
     return NextResponse.json({
       success: true,
       message: outOfWindow
-        ? `환불 신청 가능 기간(${REFUND_WINDOW_DAYS}일)이 경과한 건으로 접수되었습니다. 검토 후 영업일 기준 3~5일 내 처리 결과를 회신 이메일로 안내드립니다.`
-        : '환불 신청이 접수되었습니다. 검토 후 영업일 기준 3~5일 내 처리 결과를 회신 이메일로 안내드립니다.',
+        ? `결제 후 ${REFUND_WINDOW_DAYS}일이 지난 건으로 접수되었습니다. 청약철회에 해당하면 접수일부터 3영업일 이내에 환급하고, 이용 내역 검토가 필요한 건은 검토 후 금액을 확정합니다.`
+        : '환불 신청이 접수되었습니다. 청약철회에 해당하면 접수일부터 3영업일 이내에 환급하고, 이용 내역 검토가 필요한 건은 검토 후 금액을 확정합니다.',
     });
   } catch (error) {
     console.error('[Refund API] error:', error);

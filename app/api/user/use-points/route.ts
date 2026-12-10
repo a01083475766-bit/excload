@@ -12,6 +12,7 @@ import { getClientIp } from '@/app/lib/client-ip';
 import { serviceBlockedResponse, tryGrantInitialFreeBenefits } from '@/app/lib/user-access-guard';
 import { hasProEntitlement } from '@/app/lib/feedback-event/entitlement';
 import { isMonthlyGrantDue, tryGrantMonthlyFreePoints } from '@/app/lib/grant-monthly-points-core';
+import { tryResetYearlyMonthlyUsage } from '@/app/lib/subscription/paid-usage-reset';
 import { shouldChargeDownloadPointsForPlan } from '@/app/lib/open-beta-policy';
 
 interface UsePointsRequest {
@@ -73,6 +74,9 @@ export async function POST(request: NextRequest) {
         plan: true,
         points: true,
         nextPointDate: true,
+        nextBillingDate: true,
+        subscriptionStatus: true,
+        cancelAtPeriodEnd: true,
         feedbackTrialEndsAt: true,
         adminTrialEndsAt: true,
         feedbackTrialUsed: true,
@@ -144,6 +148,26 @@ export async function POST(request: NextRequest) {
         });
         if (afterSignupBonus) {
           chargeUser = afterSignupBonus;
+        }
+      }
+
+      if (chargeUser.plan === 'YEARLY') {
+        const resetResult = await tryResetYearlyMonthlyUsage({
+          id: chargeUser.id,
+          email: chargeUser.email,
+          plan: chargeUser.plan,
+          points: chargeUser.points,
+          nextPointDate: chargeUser.nextPointDate,
+          nextBillingDate: chargeUser.nextBillingDate,
+          subscriptionStatus: chargeUser.subscriptionStatus,
+          cancelAtPeriodEnd: chargeUser.cancelAtPeriodEnd,
+        });
+        if (resetResult.status === 'granted' || resetResult.status === 'already_granted') {
+          chargeUser = {
+            ...chargeUser,
+            points: resetResult.user.points,
+            nextPointDate: resetResult.user.nextPointDate,
+          };
         }
       }
 

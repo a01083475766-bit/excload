@@ -78,15 +78,28 @@ export async function GET(request: NextRequest) {
       skip,
       take,
     });
+    const refunded = payments.length
+      ? await prisma.paymentCancellation.groupBy({
+          by: ['paymentId'],
+          where: { paymentId: { in: payments.map((row) => row.id) }, status: 'SUCCEEDED' },
+          _sum: { cancelAmount: true },
+        })
+      : [];
+    const refundedByPayment = new Map(refunded.map((row) => [row.paymentId, row._sum.cancelAmount ?? 0]));
 
     const totalPages = Math.ceil(totalPayments / pageSize);
 
     return NextResponse.json({
       success: true,
-      payments: payments.map((payment) => ({
-        ...payment,
-        createdAt: payment.createdAt.toISOString(),
-      })),
+      payments: payments.map((payment) => {
+        const refundedAmount = refundedByPayment.get(payment.id) ?? 0;
+        return {
+          ...payment,
+          createdAt: payment.createdAt.toISOString(),
+          refundedAmount,
+          netAmount: payment.amount - refundedAmount,
+        };
+      }),
       pagination: {
         page,
         pageSize,

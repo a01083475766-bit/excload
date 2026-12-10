@@ -27,11 +27,11 @@ vi.mock('@/app/lib/prisma', () => ({
 
 const TEST_ENCRYPTION_KEY = Buffer.alloc(32, 11).toString('base64');
 
-function withEncryptionKey<T>(fn: () => T): T {
+async function withEncryptionKey<T>(fn: () => T | Promise<T>): Promise<T> {
   const prev = process.env.EXCLOAD_INTEGRATION_ENCRYPTION_KEY;
   process.env.EXCLOAD_INTEGRATION_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
   try {
-    return fn();
+    return await fn();
   } finally {
     if (prev === undefined) {
       delete process.env.EXCLOAD_INTEGRATION_ENCRYPTION_KEY;

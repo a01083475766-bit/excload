@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { authorizeCron } from '@/app/api/cron/toss-subscription-renew/route';
+import { authorizeCron } from '@/app/lib/cron/authorize-cron';
 import { purgeExpiredCourierDownloadBundles } from '@/app/lib/order-integration/courier-download/persist-courier-download-bundle';
 import { purgeOrderSyncSnapshots } from '@/app/lib/order-integration/snapshots/purge-order-sync-snapshots';
 import { scrubExpiredShipmentUploadPii } from '@/app/lib/order-integration/snapshots/scrub-expired-shipment-upload-pii';

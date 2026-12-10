@@ -14,6 +14,7 @@ import {
   isPaidDbPlan,
   type PlanIntervalKey,
 } from '@/app/lib/subscription/plan-change';
+import { hasOpenRefundRequest } from '@/app/lib/toss/execute-refund';
 
 function parseTargetPlan(body: unknown): PlanIntervalKey | null {
   if (!body || typeof body !== 'object') return null;
@@ -25,10 +26,10 @@ function parseTargetPlan(body: unknown): PlanIntervalKey | null {
 async function resolveApplyAt(userId: string, currentPlan: 'PRO' | 'YEARLY'): Promise<Date> {
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    select: { nextPointDate: true },
+    select: { nextBillingDate: true },
   });
-  if (user?.nextPointDate && user.nextPointDate.getTime() > Date.now()) {
-    return user.nextPointDate;
+  if (user?.nextBillingDate && user.nextBillingDate.getTime() > Date.now()) {
+    return user.nextBillingDate;
   }
 
   const subscription = await prisma.subscription.findFirst({
@@ -117,6 +118,16 @@ export async function POST(request: NextRequest) {
 
     if (!user) {
       return NextResponse.json({ error: '사용자를 찾을 수 없습니다.' }, { status: 404 });
+    }
+
+    if (await hasOpenRefundRequest(user.id)) {
+      return NextResponse.json(
+        {
+          error: '환불 검토 중에는 플랜 변경을 예약할 수 없습니다. 정기결제 해지 예약은 계속할 수 있습니다.',
+          code: 'REFUND_IN_PROGRESS',
+        },
+        { status: 409 }
+      );
     }
 
     if (!isPaidDbPlan(user.plan)) {

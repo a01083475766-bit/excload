@@ -5,6 +5,7 @@ import { NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/auth';
 import { prisma } from '@/app/lib/prisma';
+import { hasOpenRefundRequest } from '@/app/lib/toss/execute-refund';
 
 export async function POST() {
   try {
@@ -17,6 +18,16 @@ export async function POST() {
       where: { id: session.user.id },
       select: { pendingPlan: true },
     });
+
+    if (await hasOpenRefundRequest(session.user.id)) {
+      return NextResponse.json(
+        {
+          error: '환불 검토 중에는 플랜 변경 예약을 바꿀 수 없습니다.',
+          code: 'REFUND_IN_PROGRESS',
+        },
+        { status: 409 }
+      );
+    }
 
     if (!user?.pendingPlan) {
       return NextResponse.json({

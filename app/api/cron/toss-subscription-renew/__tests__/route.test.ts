@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NextRequest } from 'next/server';
-import { authorizeCron, GET, POST } from '../route';
+import { authorizeCron } from '@/app/lib/cron/authorize-cron';
+import { GET, POST } from '../route';
+import { prisma } from '@/app/lib/prisma';
 
 vi.mock('@/app/lib/prisma', () => ({
   prisma: {
@@ -19,7 +21,6 @@ describe('toss-subscription-renew cron route', () => {
 
   beforeEach(() => {
     process.env.CRON_SECRET = 'test-cron-secret';
-    process.env.TOSS_SECRET_KEY = 'test-toss-secret';
   });
 
   afterEach(() => {
@@ -71,5 +72,15 @@ describe('toss-subscription-renew cron route', () => {
     const body = await res.json();
     expect(body.success).toBe(true);
     expect(body.processed).toBe(0);
+    expect(prisma.user.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          plan: { in: ['PRO', 'YEARLY'] },
+          tossBillingKey: { not: null },
+          cancelAtPeriodEnd: false,
+          subscriptionStatus: { not: 'canceled' },
+        }),
+      })
+    );
   });
 });

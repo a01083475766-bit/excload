@@ -6,7 +6,8 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { purgeExpiredWithdrawnAccounts } from '@/app/lib/account-withdrawal';
-import { authorizeCron } from '@/app/api/cron/toss-subscription-renew/route';
+import { purgeExpiredCommerceRecords } from '@/app/lib/commerce-retention';
+import { authorizeCron } from '@/app/lib/cron/authorize-cron';
 
 export async function GET(request: NextRequest) {
   if (!authorizeCron(request)) {
@@ -15,10 +16,20 @@ export async function GET(request: NextRequest) {
 
   try {
     const result = await purgeExpiredWithdrawnAccounts();
+    let retention: Awaited<ReturnType<typeof purgeExpiredCommerceRecords>> | null = null;
+    let retentionError: string | null = null;
+    try {
+      retention = await purgeExpiredCommerceRecords();
+    } catch (error) {
+      retentionError = error instanceof Error ? error.message : 'retention purge failed';
+      console.error('[cron/purge-withdrawn-accounts] retention', error);
+    }
     return NextResponse.json({
       success: true,
       purged: result.purged,
       errors: result.errors,
+      retention,
+      retentionError,
     });
   } catch (error) {
     console.error('[cron/purge-withdrawn-accounts]', error);

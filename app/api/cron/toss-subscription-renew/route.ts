@@ -12,23 +12,14 @@ import { prisma } from '@/app/lib/prisma';
 import { executeTossBillingCharge } from '@/app/lib/toss/execute-billing-charge';
 import { isPaidDbPlan } from '@/app/lib/subscription/plan-change';
 import { applyGraceExpiryIfNeeded } from '@/app/lib/subscription/payment-failure';
+import { expireDueCancelledSubscriptions } from '@/app/lib/subscription/paid-period-expiry';
+import { hasOpenRefundRequest } from '@/app/lib/toss/execute-refund';
+import { authorizeCron } from '@/app/lib/cron/authorize-cron';
 
 /** 동시 cron·중복 호출 시 한 건만 토스 API까지 진행 */
 const TOSS_RENEW_LOCK_MS = 60_000;
 
-export function authorizeCron(request: NextRequest): boolean {
-  const secret = process.env.CRON_SECRET?.trim();
-  if (!secret) return false;
-  const auth = request.headers.get('authorization') || '';
-  return auth === `Bearer ${secret}`;
-}
-
 async function runTossSubscriptionRenew() {
-
-  const secretKey = process.env.TOSS_SECRET_KEY?.trim();
-  if (!secretKey) {
-    return NextResponse.json({ error: 'TOSS_SECRET_KEY 미설정' }, { status: 500 });
-  }
 
   const now = new Date();
 
@@ -43,13 +34,15 @@ async function runTossSubscriptionRenew() {
   for (const row of graceExpired) {
     await applyGraceExpiryIfNeeded(row.id);
   }
+  await expireDueCancelledSubscriptions(now);
 
   const candidates = await prisma.user.findMany({
     where: {
       plan: { in: ['PRO', 'YEARLY'] },
       tossBillingKey: { not: null },
       cancelAtPeriodEnd: false,
-      OR: [{ nextPointDate: null }, { nextPointDate: { lte: now } }],
+      subscriptionStatus: { not: 'canceled' },
+      nextBillingDate: { lte: now },
     },
     select: { id: true, plan: true },
     take: 50,
@@ -70,6 +63,10 @@ async function runTossSubscriptionRenew() {
       results.push({ userId: user.id, ok: false, error: 'STRIPE_ACTIVE_SKIP' });
       continue;
     }
+    if (await hasOpenRefundRequest(user.id)) {
+      results.push({ userId: user.id, ok: false, error: 'REFUND_IN_PROGRESS' });
+      continue;
+    }
 
     if (!isPaidDbPlan(user.plan)) continue;
 
@@ -78,7 +75,7 @@ async function runTossSubscriptionRenew() {
       where: {
         id: user.id,
         cancelAtPeriodEnd: false,
-        OR: [{ nextPointDate: null }, { nextPointDate: { lte: now } }],
+        OR: [{ nextBillingDate: { lte: now } }],
         AND: [
           {
             OR: [
@@ -103,8 +100,8 @@ async function runTossSubscriptionRenew() {
     try {
       const outcome = await executeTossBillingCharge({
         userId: user.id,
-        secretKey,
         isRenewal: true,
+        attemptType: 'RENEWAL',
       });
       results.push({
         userId: user.id,

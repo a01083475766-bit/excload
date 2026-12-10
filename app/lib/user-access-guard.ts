@@ -48,6 +48,20 @@ export async function syncUserIpAndAbuseScore(userId: string, ip: string): Promi
  * 소셜 최초 가입 등 아직 가입 보너스를 받지 않은 계정에 보너스 지급 시도.
  * abuseFlag·fingerprint·이미 지급 여부를 확인합니다.
  */
+/** 유료 회원이나 환불 보류로 잔액이 0이 된 계정에는 가입 보너스를 다시 넣지 않는다. */
+export function canGrantInitialFreeBenefits(input: {
+  signupBonusClaimed: boolean;
+  points: number;
+  plan: string;
+  hasPaidPayment: boolean;
+  hasRefundHold: boolean;
+}): boolean {
+  if (input.signupBonusClaimed || input.points > 0) return false;
+  if (input.plan === 'PRO' || input.plan === 'YEARLY') return false;
+  if (input.hasPaidPayment || input.hasRefundHold) return false;
+  return true;
+}
+
 export async function tryGrantInitialFreeBenefits(userId: string): Promise<boolean> {
   const user = await prisma.user.findUnique({
     where: { id: userId },
@@ -63,7 +77,27 @@ export async function tryGrantInitialFreeBenefits(userId: string): Promise<boole
     },
   });
 
-  if (!user || user.signupBonusClaimed || user.points > 0) {
+  if (!user || user.signupBonusClaimed || user.points > 0 || user.plan === 'PRO' || user.plan === 'YEARLY') {
+    return false;
+  }
+
+  const [paidPayment, refundHold] = await Promise.all([
+    prisma.payment.findFirst({
+      where: { userId, amount: { gt: 0 } },
+      select: { id: true },
+    }),
+    prisma.pointHistory.findFirst({
+      where: { userId, reason: 'REFUND_REQUEST_HOLD' },
+      select: { id: true },
+    }),
+  ]);
+  if (!canGrantInitialFreeBenefits({
+    signupBonusClaimed: user.signupBonusClaimed,
+    points: user.points,
+    plan: user.plan,
+    hasPaidPayment: Boolean(paidPayment),
+    hasRefundHold: Boolean(refundHold),
+  })) {
     return false;
   }
 

@@ -1,6 +1,6 @@
 /**
- * 토스 빌링키로 결제 승인
- * POST https://api.tosspayments.com/v1/billing/{billingKey}
+ * 토스 빌링키로 결제 승인.
+ * 시크릿 키 호출은 결제 프록시만 한다.
  */
 
 import { NextRequest, NextResponse } from 'next/server';
@@ -8,6 +8,8 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/auth';
 import { executeTossBillingCharge } from '@/app/lib/toss/execute-billing-charge';
 import type { PaidDbPlan } from '@/app/lib/subscription/plan-change';
+import { liveClientKeyOutsideProduction } from '@/app/lib/toss/payment-guards';
+import { PAYMENT_SYSTEM_MESSAGE } from '@/app/lib/toss/messages';
 import {
   canStartPaidCheckout,
   getNewPaidCheckoutBlockMessage,
@@ -38,17 +40,16 @@ export async function POST(request: NextRequest) {
   };
 
   try {
-    const secretKey = process.env.TOSS_SECRET_KEY?.trim();
-    if (!secretKey) {
-      return NextResponse.json(
-        { error: 'TOSS_SECRET_KEY가 설정되지 않았습니다.' },
-        { status: 500 }
-      );
-    }
-
     const session = await getServerSession(authOptions);
     if (!session?.user?.id || !session.user.email) {
       return NextResponse.json({ error: '로그인이 필요합니다.' }, { status: 401 });
+    }
+
+    if (liveClientKeyOutsideProduction()) {
+      return NextResponse.json(
+        { error: PAYMENT_SYSTEM_MESSAGE, code: 'LIVE_PAYMENTS_DISABLED' },
+        { status: 403 }
+      );
     }
 
     const currentUser = await prisma.user.findUnique({
@@ -109,9 +110,9 @@ export async function POST(request: NextRequest) {
 
     const outcome = await executeTossBillingCharge({
       userId: session.user.id,
-      secretKey,
       planType,
       isRenewal: false,
+      attemptType: 'INITIAL_CHARGE',
     });
 
     if (!outcome.ok) {

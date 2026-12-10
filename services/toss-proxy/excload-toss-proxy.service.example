@@ -1,0 +1,31 @@
+# /etc/systemd/system/excload-toss-proxy.service
+# 쿠팡 프록시 유닛을 수정하거나 재시작하지 않는다.
+
+[Unit]
+Description=Excload Toss payments fixed-IP proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=excload-toss
+Group=excload-toss
+WorkingDirectory=/opt/excload-toss-proxy
+EnvironmentFile=/etc/excload-toss-proxy.env
+Environment=TOSS_PROXY_NONCE_FILE=/var/lib/excload-toss-proxy/nonces.json
+ExecStart=/opt/excload-node24/bin/node /opt/excload-toss-proxy/server.mjs
+Restart=always
+RestartSec=5
+MemoryHigh=64M
+MemoryMax=96M
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/excload-toss-proxy
+StateDirectory=excload-toss-proxy
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

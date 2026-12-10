@@ -40,6 +40,13 @@
   ],
   "exclude": [
     "node_modules",
+    "node_modules_ci_failed",
+    "node_modules_ci_retry_failed",
+    "node_modules_verified",
+    "node_modules_failed_ci",
+    "node_modules_partial",
+    "node_modules_vite_cache",
+    "node_modules_broken",
     "onecload-waitlist"
   ]
 }

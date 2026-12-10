@@ -3,7 +3,8 @@
  *
  * FREE: 매월 5,000
  * BETA(오픈 베타): 매월 50,000 — open-beta-policy
- * PRO/YEARLY: 지급 대상 아님
+ * YEARLY: 유료 이용 기간 중 매월 100,000. 결제 API는 호출하지 않는다.
+ * PRO: 이 경로에서 지급하지 않는다. 월간 결제 성공 시 100,000으로 맞춘다.
  */
 
 import { NextRequest, NextResponse } from 'next/server';
@@ -11,6 +12,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/auth';
 import { serviceBlockedResponse } from '@/app/lib/user-access-guard';
 import { tryGrantMonthlyFreePoints } from '@/app/lib/grant-monthly-points-core';
+import { tryResetYearlyMonthlyUsage } from '@/app/lib/subscription/paid-usage-reset';
 
 /**
  * POST /api/user/grant-monthly-points
@@ -41,6 +43,9 @@ export async function POST(_request: NextRequest) {
           plan: true,
           points: true,
           nextPointDate: true,
+          nextBillingDate: true,
+          subscriptionStatus: true,
+          cancelAtPeriodEnd: true,
           createdAt: true,
           feedbackTrialEndsAt: true,
           adminTrialEndsAt: true,
@@ -67,7 +72,10 @@ export async function POST(_request: NextRequest) {
       const blockedResponse = serviceBlockedResponse(user);
       if (blockedResponse) return blockedResponse;
 
-      const result = await tryGrantMonthlyFreePoints(user);
+      const result =
+        user.plan === 'YEARLY'
+          ? await tryResetYearlyMonthlyUsage(user)
+          : await tryGrantMonthlyFreePoints(user);
 
       if (result.status === 'granted') {
         return NextResponse.json({

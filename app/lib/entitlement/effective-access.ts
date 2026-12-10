@@ -2,6 +2,7 @@ import { prisma } from '@/app/lib/prisma';
 import { isAdminTrialActive } from '@/app/lib/admin-pro-trial';
 import { getEffectivePlanForPolicy, isOpenBetaMode } from '@/app/lib/open-beta-policy';
 import { getPlanDisplayName, isPaidDbPlan } from '@/app/lib/subscription/plan-change';
+import { expireCancelledPaidPeriod, isCancelPeriodExpired } from '@/app/lib/subscription/paid-period-expiry';
 import { ENTITLEMENT_LIFECYCLE, VOUCHER_SOURCE } from '@/app/lib/voucher/constants';
 import {
   isVoucherEntitlementActiveNow,
@@ -54,9 +55,15 @@ export async function getEffectiveUserAccess(
       plan: true,
       feedbackTrialEndsAt: true,
       adminTrialEndsAt: true,
+      cancelAtPeriodEnd: true,
+      nextBillingDate: true,
     },
   });
   if (!user) return null;
+
+  const cancelExpired = isCancelPeriodExpired(user, now);
+  const expiry = cancelExpired ? await expireCancelledPaidPeriod(userId, now) : 'unchanged';
+  const paidPeriodClosed = cancelExpired && expiry !== 'skipped_stripe';
 
   await prisma.$transaction(async (tx) => {
     await resolveVoucherEntitlementsForUser(tx, userId, now);
@@ -74,7 +81,7 @@ export async function getEffectiveUserAccess(
   const openBetaActive = isOpenBetaMode(now);
   const billingPlan = user.plan;
   const effectivePlan = getEffectivePlanForPolicy(user.plan, now);
-  const hasPaidSubscription = isPaidDbPlan(user.plan);
+  const hasPaidSubscription = isPaidDbPlan(user.plan) && !paidPeriodClosed;
   const adminActive = isAdminTrialActive(user.adminTrialEndsAt, now);
   const feedbackActive = isFeedbackTrialActiveLocal(user.feedbackTrialEndsAt, now);
 

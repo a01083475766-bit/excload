@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/auth';
 import { prisma } from '@/app/lib/prisma';
+import {
+  expireCancelledPaidPeriod,
+  isCancelPeriodExpired,
+  paidPeriodRemains,
+} from '@/app/lib/subscription/paid-period-expiry';
 
 type CancelAction = 'cancel' | 'resume';
 
@@ -18,7 +23,7 @@ export async function POST(request: NextRequest) {
 
     const user = await prisma.user.findUnique({
       where: { email: session.user.email },
-      select: { id: true, plan: true },
+      select: { id: true, plan: true, cancelAtPeriodEnd: true, nextBillingDate: true },
     });
 
     if (!user) {
@@ -29,10 +34,23 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: '유료 플랜 사용자만 변경할 수 있습니다.' }, { status: 400 });
     }
 
+    if (action === 'resume' && !paidPeriodRemains(user)) {
+      await expireCancelledPaidPeriod(user.id);
+      return NextResponse.json(
+        { error: '유료 이용 기간이 끝나 구독 취소를 철회할 수 없습니다.' },
+        { status: 400 }
+      );
+    }
+
     await prisma.user.update({
       where: { id: user.id },
-      data: { cancelAtPeriodEnd },
+      data: cancelAtPeriodEnd
+        ? { cancelAtPeriodEnd: true, pendingPlan: null, pendingPlanApplyAt: null }
+        : { cancelAtPeriodEnd: false },
     });
+    if (cancelAtPeriodEnd && isCancelPeriodExpired({ ...user, cancelAtPeriodEnd: true })) {
+      await expireCancelledPaidPeriod(user.id);
+    }
 
     return NextResponse.json({
       success: true,
@@ -42,7 +60,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('[Subscription Cancel Reservation API] error:', error);
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : '해지 예약 상태 변경에 실패했습니다.' },
+      { error: error instanceof Error ? error.message : '구독 취소 상태 변경에 실패했습니다.' },
       { status: 500 }
     );
   }

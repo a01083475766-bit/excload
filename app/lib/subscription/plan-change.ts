@@ -10,7 +10,7 @@ export const PLAN_AMOUNTS: Record<PaidDbPlan, number> = {
   YEARLY: 40000,
 };
 
-/** PRO/YEARLY 유료 플랜 — 결제·갱신 시 매월 리셋되는 텍스트 변환 포인트(=글자 수) */
+/** PRO/YEARLY 사용량. 월간은 결제 성공 시, 연간은 이용 기간 중 매월 100,000으로 맞춘다. */
 export const PAID_MONTHLY_POINTS = 100_000;
 
 export const PLAN_ORDER_NAMES: Record<PaidDbPlan, string> = {

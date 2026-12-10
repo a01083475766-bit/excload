@@ -121,9 +121,8 @@ export async function GET(request: NextRequest) {
       (typeof paymentRows)[number]
     >();
     for (const p of paymentRows) {
-      if (!lastPaymentByUser.has(p.userId)) {
-        lastPaymentByUser.set(p.userId, p);
-      }
+      if (!p.userId || lastPaymentByUser.has(p.userId)) continue;
+      lastPaymentByUser.set(p.userId, p);
     }
 
     const lastSubByUser = new Map<

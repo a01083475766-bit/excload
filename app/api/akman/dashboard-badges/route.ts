@@ -27,14 +27,15 @@ export async function GET(request: Request) {
   const since = parseSince(new URL(request.url).searchParams.get('since'));
   const badges: Record<string, number> = {};
 
-  const [contactNew, refundRequested, abuseFlagged] = await Promise.all([
+  const [contactNew, refundOpen, refundAttention, abuseFlagged] = await Promise.all([
     prisma.contactInquiry.count({ where: { status: 'NEW' } }),
-    prisma.refundRequest.count({ where: { status: 'REQUESTED' } }),
+    prisma.refundRequest.count({ where: { status: { in: ['REQUESTED', 'APPROVED', 'PROCESSING'] } } }),
+    prisma.refundRequest.count({ where: { status: { in: ['FAILED', 'NEEDS_REVIEW'] } } }),
     prisma.user.count({ where: { abuseFlag: true } }),
   ]);
 
   if (contactNew > 0) badges['/akman/contact-inquiries'] = contactNew;
-  if (refundRequested > 0) badges['/akman/refunds'] = refundRequested;
+  if (refundOpen > 0) badges['/akman/refunds'] = refundOpen;
   if (abuseFlagged > 0) badges['/akman/abuse'] = abuseFlagged;
 
   if (since) {
@@ -61,5 +62,5 @@ export async function GET(request: Request) {
     if (aiMappingSince > 0) badges['/akman/ai-mapping'] = aiMappingSince;
   }
 
-  return Response.json({ badges });
+  return Response.json({ badges, refundQueue: { open: refundOpen, attention: refundAttention } });
 }

@@ -7,6 +7,7 @@ import { authOptions } from '@/app/lib/auth';
 import { executeTossBillingCharge } from '@/app/lib/toss/execute-billing-charge';
 import { isPaidDbPlan } from '@/app/lib/subscription/plan-change';
 import { isPastDueStatus } from '@/app/lib/subscription/payment-failure';
+import { hasOpenRefundRequest } from '@/app/lib/toss/execute-refund';
 
 const TOSS_CHARGE_LOCK_MS = 60_000;
 
@@ -28,14 +29,6 @@ export async function POST() {
   };
 
   try {
-    const secretKey = process.env.TOSS_SECRET_KEY?.trim();
-    if (!secretKey) {
-      return NextResponse.json(
-        { error: 'TOSS_SECRET_KEY가 설정되지 않았습니다.' },
-        { status: 500 }
-      );
-    }
-
     const session = await getServerSession(authOptions);
     if (!session?.user?.id) {
       return NextResponse.json({ error: '로그인이 필요합니다.' }, { status: 401 });
@@ -43,7 +36,7 @@ export async function POST() {
 
     const user = await prisma.user.findUnique({
       where: { id: session.user.id },
-      select: { plan: true, subscriptionStatus: true, tossBillingKey: true },
+      select: { plan: true, subscriptionStatus: true, tossBillingKey: true, paymentFailureClass: true },
     });
     if (!user) {
       return NextResponse.json({ error: '사용자를 찾을 수 없습니다.' }, { status: 404 });
@@ -51,10 +44,16 @@ export async function POST() {
     if (!isPaidDbPlan(user.plan)) {
       return NextResponse.json({ error: '유료 구독이 아닙니다.' }, { status: 400 });
     }
-    if (!isPastDueStatus(user.subscriptionStatus)) {
+    if (!isPastDueStatus(user.subscriptionStatus) && user.paymentFailureClass !== 'system') {
       return NextResponse.json(
         { error: '결제 실패 상태가 아닙니다.' },
         { status: 400 }
+      );
+    }
+    if (await hasOpenRefundRequest(session.user.id)) {
+      return NextResponse.json(
+        { error: '환불 접수 중에는 다시 결제할 수 없습니다.', code: 'REFUND_IN_PROGRESS' },
+        { status: 409 }
       );
     }
     if (!user.tossBillingKey) {
@@ -85,8 +84,8 @@ export async function POST() {
 
     const outcome = await executeTossBillingCharge({
       userId: session.user.id,
-      secretKey,
       isRenewal: true,
+      attemptType: 'MANUAL_RETRY',
     });
 
     if (!outcome.ok) {

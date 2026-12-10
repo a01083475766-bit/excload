@@ -89,6 +89,7 @@ export async function GET(
     }
 
     const userId = user.id;
+    const { passwordHash: _passwordHash, tossBillingKey: _tossBillingKey, ...safeUser } = user;
 
     // 결제 내역 조회 (Payment 모델이 있을 경우)
     let payments: any[] = [];
@@ -100,23 +101,25 @@ export async function GET(
         },
       });
     } catch (error) {
-      // Payment 모델이 없을 경우 빈 배열 반환
-      console.log('[Admin User Detail API] Payment 모델 조회 실패 (무시됨):', error);
+      console.error('[Admin User Detail API] Payment 조회 실패', error instanceof Error ? error.name : 'error');
     }
 
     return Response.json({
       success: true,
       user: {
-        ...user,
+        ...safeUser,
         createdAt: user.createdAt.toISOString(),
         pointHistory: user.pointHistory.map((h) => ({
           ...h,
           createdAt: h.createdAt.toISOString(),
         })),
-        payments: payments.map((p) => ({
-          ...p,
-          createdAt: p.createdAt.toISOString(),
-        })),
+        payments: payments.map((p) => {
+          const { tossPaymentKey: _tossPaymentKey, ...safePayment } = p;
+          return {
+            ...safePayment,
+            createdAt: p.createdAt.toISOString(),
+          };
+        }),
       },
     });
   } catch (error) {

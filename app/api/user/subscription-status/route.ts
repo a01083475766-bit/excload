@@ -34,6 +34,7 @@ export async function GET() {
         plan: true,
         cancelAtPeriodEnd: true,
         nextPointDate: true,
+        nextBillingDate: true,
         pendingPlan: true,
         pendingPlanApplyAt: true,
         subscriptionStatus: true,
@@ -63,8 +64,8 @@ export async function GET() {
     });
 
     const currentPeriodEnd =
+      user.nextBillingDate?.toISOString() ??
       subscription?.currentPeriodEnd?.toISOString() ??
-      user.nextPointDate?.toISOString() ??
       null;
 
     return NextResponse.json({

@@ -15,6 +15,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import PaymentAttemptsPanel from './PaymentAttemptsPanel';
 
 interface Payment {
   id: string;
@@ -24,6 +25,8 @@ interface Payment {
   amount: number;
   currency: string;
   createdAt: string;
+  refundedAmount: number;
+  netAmount: number;
 }
 
 interface Pagination {
@@ -39,6 +42,8 @@ interface PaymentGroup {
   email: string;
   payments: Payment[];
   totalAmount: number;
+  refundedAmount: number;
+  netAmount: number;
   latestCreatedAt: string;
   plans: string[];
 }
@@ -63,6 +68,8 @@ export default function PaymentsPage() {
           email,
           payments: [payment],
           totalAmount: payment.amount,
+          refundedAmount: payment.refundedAmount || 0,
+          netAmount: payment.netAmount ?? payment.amount,
           latestCreatedAt: payment.createdAt,
           plans: [payment.plan],
         });
@@ -71,6 +78,8 @@ export default function PaymentsPage() {
 
       group.payments.push(payment);
       group.totalAmount += payment.amount;
+      group.refundedAmount += payment.refundedAmount || 0;
+      group.netAmount += payment.netAmount ?? payment.amount;
       if (new Date(payment.createdAt).getTime() > new Date(group.latestCreatedAt).getTime()) {
         group.latestCreatedAt = payment.createdAt;
       }
@@ -182,6 +191,7 @@ export default function PaymentsPage() {
       </div>
 
       <h1 style={{ marginBottom: '20px' }}>결제 내역</h1>
+      <PaymentAttemptsPanel />
 
       <p style={{ color: '#666', marginBottom: '30px' }}>
         {pagination ? (
@@ -218,6 +228,12 @@ export default function PaymentsPage() {
             <th style={{ ...thStyle, textAlign: 'right' }}>
               총 결제금액
             </th>
+            <th style={{ ...thStyle, textAlign: 'right' }}>
+              환불금액
+            </th>
+            <th style={{ ...thStyle, textAlign: 'right' }}>
+              환불 차감 후
+            </th>
             <th style={thStyle}>
               플랜
             </th>
@@ -234,7 +250,7 @@ export default function PaymentsPage() {
           {payments.length === 0 ? (
             <tr>
               <td
-                colSpan={5}
+                colSpan={8}
                 style={{
                   border: '1px solid #ccc',
                   padding: '20px',
@@ -256,6 +272,12 @@ export default function PaymentsPage() {
                     <td style={{ ...tdStyle, textAlign: 'right', fontWeight: 'bold' }}>
                       ₩{group.totalAmount.toLocaleString()}
                     </td>
+                    <td style={{ ...tdStyle, textAlign: 'right' }}>
+                      ₩{group.refundedAmount.toLocaleString()}
+                    </td>
+                    <td style={{ ...tdStyle, textAlign: 'right', fontWeight: 'bold' }}>
+                      ₩{group.netAmount.toLocaleString()}
+                    </td>
                     <td style={tdStyle}>{group.plans.join(', ')}</td>
                     <td style={tdStyle}>{formatDate(group.latestCreatedAt)}</td>
                     <td style={tdStyle}>
@@ -276,12 +298,14 @@ export default function PaymentsPage() {
                   </tr>
                   {expanded && (
                     <tr>
-                      <td colSpan={6} style={{ padding: 0, border: '1px solid #ccc', backgroundColor: '#fff' }}>
+                      <td colSpan={8} style={{ padding: 0, border: '1px solid #ccc', backgroundColor: '#fff' }}>
                         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
                           <thead>
                             <tr style={{ backgroundColor: '#fafafa' }}>
                               <th style={thStyle}>Plan</th>
                               <th style={{ ...thStyle, textAlign: 'right' }}>금액</th>
+                              <th style={{ ...thStyle, textAlign: 'right' }}>환불</th>
+                              <th style={{ ...thStyle, textAlign: 'right' }}>잔액</th>
                               <th style={thStyle}>통화</th>
                               <th style={thStyle}>결제일</th>
                             </tr>
@@ -292,6 +316,12 @@ export default function PaymentsPage() {
                                 <td style={tdStyle}>{payment.plan}</td>
                                 <td style={{ ...tdStyle, textAlign: 'right', fontWeight: 'bold' }}>
                                   ₩{payment.amount.toLocaleString()}
+                                </td>
+                                <td style={{ ...tdStyle, textAlign: 'right' }}>
+                                  ₩{(payment.refundedAmount || 0).toLocaleString()}
+                                </td>
+                                <td style={{ ...tdStyle, textAlign: 'right' }}>
+                                  ₩{(payment.netAmount ?? payment.amount).toLocaleString()}
                                 </td>
                                 <td style={tdStyle}>{payment.currency}</td>
                                 <td style={tdStyle}>{formatDate(payment.createdAt)}</td>

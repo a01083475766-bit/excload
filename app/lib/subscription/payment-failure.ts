@@ -18,6 +18,7 @@ export function paymentFailureClearData() {
     paymentFailureReason: null,
     paymentRetryCount: 0,
     gracePeriodUntil: null,
+    paymentFailureClass: null,
   };
 }
 
@@ -29,9 +30,11 @@ export async function applyGraceExpiryIfNeeded(userId: string): Promise<boolean>
       id: true,
       subscriptionStatus: true,
       gracePeriodUntil: true,
+      paymentFailureClass: true,
     },
   });
   if (!user || user.subscriptionStatus !== 'past_due') return false;
+  if (user.paymentFailureClass === 'system') return false;
   if (!user.gracePeriodUntil || user.gracePeriodUntil.getTime() > Date.now()) return false;
 
   await prisma.user.update({
@@ -48,16 +51,31 @@ export async function applyGraceExpiryIfNeeded(userId: string): Promise<boolean>
 export async function recordPaymentFailure(
   userId: string,
   reason: string,
-  code?: string
+  code?: string,
+  failureClass: 'customer' | 'system' = 'customer'
 ): Promise<void> {
   const now = new Date();
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    select: { gracePeriodUntil: true, paymentRetryCount: true },
+    select: { gracePeriodUntil: true, paymentRetryCount: true, subscriptionStatus: true },
   });
   if (!user) return;
 
   const reasonText = [code, reason].filter(Boolean).join(' · ').slice(0, 500);
+
+  if (failureClass === 'system') {
+    if (user.subscriptionStatus === 'past_due') return;
+    await prisma.user.update({
+      where: { id: userId },
+      data: {
+        paymentFailedAt: now,
+        paymentFailureReason: reasonText || '결제 시스템 장애',
+        paymentFailureClass: 'system',
+      },
+    });
+    return;
+  }
+
   const existingGrace =
     user.gracePeriodUntil && user.gracePeriodUntil.getTime() > now.getTime()
       ? user.gracePeriodUntil
@@ -71,6 +89,7 @@ export async function recordPaymentFailure(
       subscriptionStatus: 'past_due',
       paymentFailedAt: now,
       paymentFailureReason: reasonText || '결제 승인 실패',
+      paymentFailureClass: 'customer',
       paymentRetryCount: { increment: 1 },
       gracePeriodUntil,
     },

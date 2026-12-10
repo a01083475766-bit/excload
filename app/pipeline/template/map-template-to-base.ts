@@ -261,7 +261,7 @@ export async function mapTemplateToBase(
         // 클라이언트에서는 fetch 사용
         if (typeof window === 'undefined') {
           // 서버 사이드: handler 직접 호출
-          const { handleHeaderMap } = await import('@/app/api/ai-gateway/route');
+          const { handleHeaderMap } = await import('@/app/lib/ai-gateway/handle-header-map');
           const apiKey = process.env.OPENAI_API_KEY;
           
           if (!apiKey) {

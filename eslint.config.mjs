@@ -6,6 +6,7 @@ export default [
     ignores: [
       '.next/**',
       'node_modules/**',
+      'node_modules_*/**',
       'dist/**',
       'coverage/**',
       'public/**',

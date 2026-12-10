@@ -148,6 +148,7 @@ export default function AkmanClient() {
   const [duplicateSummary, setDuplicateSummary] = useState<DuplicateReportSummary | null>(null);
   const [duplicateGroups, setDuplicateGroups] = useState<DuplicateReportGroup[]>([]);
   const [menuBadges, setMenuBadges] = useState<Record<string, number>>({});
+  const [refundQueue, setRefundQueue] = useState<{ open: number; attention: number } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -187,14 +188,17 @@ export default function AkmanClient() {
         if (badgesRes.ok) {
           const badgeData = await badgesRes.json();
           setMenuBadges(badgeData.badges ?? {});
+          setRefundQueue(badgeData.refundQueue ?? { open: 0, attention: 0 });
         } else {
           setMenuBadges({});
+          setRefundQueue(null);
         }
       } catch {
         if (!cancelled) {
           setStats(null);
           setStatsError('통계를 불러오지 못했습니다.');
           setMenuBadges({});
+          setRefundQueue(null);
         }
       } finally {
         if (!cancelled) setStatsLoading(false);
@@ -360,7 +364,7 @@ export default function AkmanClient() {
     { href: '/akman/voice', title: '캐릭터 독백 음성', desc: '영상용 속마음/독백 WAV 제작 (내부 도구)' },
     { href: '/akman/payments', title: '결제 내역', desc: '결제·플랜 기록 조회' },
     { href: '/akman/contact-inquiries', title: '고객문의', desc: '문의 접수·답변 상태 관리' },
-    { href: '/akman/refunds', title: '환불 신청', desc: '환불 접수/승인/반려 관리' },
+    { href: '/akman/refunds', title: '환불 관리', desc: '고객 환불 신청 검토 및 결제 취소 관리' },
     { href: '/akman/points', title: '사용량 로그', desc: '지급·결제 이력 (사용 차감은 사용자 상세)' },
     { href: '/akman/ai-mapping', title: 'AI 매핑 로그 / DB 별칭 관리', desc: 'AI 매핑 기록·DB 별칭 관리' },
     { href: '/akman/template-header-logs', title: '헤더 수집 로그', desc: '주문·양식 1행 헤더 수집' },
@@ -575,6 +579,11 @@ export default function AkmanClient() {
               )}
             </div>
             <div style={{ fontSize: '14px', color: '#666' }}>{item.desc}</div>
+            {item.href === '/akman/refunds' && refundQueue && (
+              <div style={{ marginTop: 6, fontSize: 13, color: '#344054' }}>
+                미처리 {refundQueue.open.toLocaleString('ko-KR')}건 · 실패·확인 필요 {refundQueue.attention.toLocaleString('ko-KR')}건
+              </div>
+            )}
           </div>
           );
         })}

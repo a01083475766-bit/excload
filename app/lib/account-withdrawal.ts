@@ -4,7 +4,7 @@ import { markFingerprintsBlockedOnWithdraw } from '@/app/lib/free-benefit-finger
 import Stripe from 'stripe';
 import { DeleteUserAccountError } from '@/app/lib/delete-user-account';
 
-/** 탈퇴 유예 기간(일). 이후 cron 이 계정·연관 데이터 영구 삭제 */
+/** 탈퇴 유예 기간(일). 이후 cron 이 로그인 계정을 삭제하고 거래기록은 분리 보관한다. */
 export const WITHDRAW_GRACE_DAYS = 7;
 
 export const WITHDRAW_GRACE_MS = WITHDRAW_GRACE_DAYS * 24 * 60 * 60 * 1000;
@@ -75,7 +75,7 @@ async function assertCanWithdraw(userId: string) {
   const pendingRefund = await prisma.refundRequest.findFirst({
     where: {
       userId,
-      status: { in: ['REQUESTED', 'APPROVED'] },
+      status: { in: ['REQUESTED', 'APPROVED', 'PROCESSING', 'NEEDS_REVIEW'] },
     },
     select: { id: true },
   });
@@ -91,7 +91,8 @@ async function assertCanWithdraw(userId: string) {
 }
 
 /**
- * 회원 자진 탈퇴(유예): 데이터·포인트는 DB에 유지, purgeAt 이후 영구 삭제.
+ * 회원 자진 탈퇴(유예): 데이터·포인트는 DB에 유지.
+ * purgeAt 이후 로그인 계정과 빌링키는 삭제하고, 결제·환불 기록은 법정 기간 동안 남긴다.
  * 무료 혜택 지문(blockedAfterWithdraw)은 영구 삭제 시에만 기록한다.
  */
 export async function softWithdrawUserAccount(

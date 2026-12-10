@@ -1,0 +1,6 @@
+# 기존 Caddyfile 의 쿠팡 사이트 블록은 그대로 둔다.
+# 이 블록만 추가한다.
+
+pay-proxy.excload.com {
+	reverse_proxy 127.0.0.1:8788
+}
