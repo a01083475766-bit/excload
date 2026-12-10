@@ -282,9 +282,10 @@ function PaidPlanCheckout({ planKey }: { planKey: 'monthly' | 'yearly' }) {
       const w = window as unknown as TossWindow;
       const tossPayments = w.TossPayments(clientKey);
       const origin = window.location.origin;
+      const replacingCard = Boolean(registeredCardSummary);
       await tossPayments.requestBillingAuth('카드', {
         customerKey: session.user.id,
-        successUrl: `${origin}/toss/success?plan=${planKey}`,
+        successUrl: `${origin}/toss/success?plan=${planKey}${replacingCard ? '&intent=change' : ''}`,
         failUrl: `${origin}/toss/fail?plan=${planKey}`,
       });
     } catch (error) {
@@ -296,7 +297,7 @@ function PaidPlanCheckout({ planKey }: { planKey: 'monthly' | 'yearly' }) {
     } finally {
       setTossLoading(false);
     }
-  }, [tossLoading, tossChargeLoading, planKey, refundReviewLocked]);
+  }, [tossLoading, tossChargeLoading, planKey, refundReviewLocked, registeredCardSummary]);
 
   const handleTossCharge = useCallback(async () => {
     if (tossChargeLoading || tossLoading) return;

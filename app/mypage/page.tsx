@@ -896,7 +896,7 @@ export default function MyPage() {
                     type="button"
                     onClick={() =>
                       router.push(
-                        `/subscribe?plan=${subscribePlanParam}`
+                        `/subscribe?plan=${subscribePlanParam}&intent=change`
                       )
                     }
                     className="px-4 py-2 rounded-lg bg-amber-600 text-white text-sm font-semibold hover:bg-amber-700 transition-colors"
@@ -1507,7 +1507,13 @@ export default function MyPage() {
                       <div className="flex flex-col items-start gap-2 sm:items-end">
                         <button
                           type="button"
-                          onClick={() => router.push(`/subscribe?plan=${subscribePlanParam}`)}
+                          onClick={() =>
+                            router.push(
+                              tossCardState.hasBillingKey
+                                ? `/subscribe?plan=${subscribePlanParam}&intent=change`
+                                : `/subscribe?plan=${subscribePlanParam}`
+                            )
+                          }
                           disabled={!accountReady || refundState.hasPendingRefund}
                           className="text-sm text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50"
                         >

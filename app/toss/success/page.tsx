@@ -3,9 +3,15 @@
 import { Suspense, useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import {
+  cardSuccessIntent,
+  cardSuccessPresentation,
+  type CardSuccessIntent,
+} from '@/app/lib/toss/card-success-copy';
 
 const DONE_FLAG = 'toss-card-done';
 const IN_FLIGHT_FLAG = 'toss-card-inflight';
+const INTENT_FLAG = 'toss-card-intent';
 
 function authMarker(authKey: string) {
   let hash = 2166136261;
@@ -22,6 +28,7 @@ function TossSuccessInner() {
   const [message, setMessage] = useState('카드 등록 결과를 확인하고 있습니다.');
   const [cardSummary, setCardSummary] = useState('');
   const [plan, setPlan] = useState<'monthly' | 'yearly'>('monthly');
+  const [intent, setIntent] = useState<CardSuccessIntent>('register');
   const started = useRef(false);
 
   useLayoutEffect(() => {
@@ -31,26 +38,38 @@ function TossSuccessInner() {
     const customerKey = params.get('customerKey') || '';
     const authKey = params.get('authKey') || '';
     const nextPlan = params.get('plan') === 'yearly' ? 'yearly' : 'monthly';
+    const nextIntent = cardSuccessIntent(params.get('intent') || window.sessionStorage.getItem(INTENT_FLAG));
     setPlan(nextPlan);
-    const cleanPath = `/toss/success?plan=${nextPlan}`;
+    setIntent(nextIntent);
+    window.sessionStorage.setItem(INTENT_FLAG, nextIntent);
+    const cleanPath = `/toss/success?plan=${nextPlan}${nextIntent === 'change' ? '&intent=change' : ''}`;
     if (params.has('authKey') || params.has('customerKey')) {
       window.history.replaceState(window.history.state, '', cleanPath);
       router.replace(cleanPath);
     }
+    const doneView = cardSuccessPresentation(nextIntent, nextPlan);
 
     if (!customerKey || !authKey) {
       if (window.sessionStorage.getItem(DONE_FLAG) === '1') {
         setStatus('ok');
-        setMessage('카드 등록이 완료되었습니다.\n이제 결제를 진행해주세요.');
+        setMessage(doneView.message);
         return;
       }
       if (window.sessionStorage.getItem(IN_FLIGHT_FLAG) === '1') {
         setStatus('ok');
-        setMessage('카드 등록을 처리하고 있습니다.\n구독 페이지에서 등록된 카드를 확인해 주세요.');
+        setMessage(
+          nextIntent === 'change'
+            ? '결제카드 변경을 처리하고 있습니다.\n마이페이지에서 변경된 카드를 확인해 주세요.'
+            : '카드 등록을 처리하고 있습니다.\n구독 페이지에서 등록된 카드를 확인해 주세요.'
+        );
         return;
       }
       setStatus('error');
-      setMessage('카드 등록 정보가 없습니다. 구독 페이지에서 다시 시도해 주세요.');
+      setMessage(
+        nextIntent === 'change'
+          ? '카드 변경 정보가 없습니다. 마이페이지에서 다시 시도해 주세요.'
+          : '카드 등록 정보가 없습니다. 구독 페이지에서 다시 시도해 주세요.'
+      );
       return;
     }
     window.sessionStorage.setItem(IN_FLIGHT_FLAG, '1');
@@ -58,7 +77,11 @@ function TossSuccessInner() {
     const usedKey = `toss-card-used:${authMarker(authKey)}`;
     if (window.sessionStorage.getItem(usedKey) === '1') {
       setStatus('ok');
-      setMessage('카드 등록 요청은 이미 전달되었습니다.\n구독 페이지에서 등록된 카드를 확인해 주세요.');
+      setMessage(
+        nextIntent === 'change'
+          ? '카드 변경 요청은 이미 전달되었습니다.\n마이페이지에서 변경된 카드를 확인해 주세요.'
+          : '카드 등록 요청은 이미 전달되었습니다.\n구독 페이지에서 등록된 카드를 확인해 주세요.'
+      );
       return;
     }
     window.sessionStorage.setItem(usedKey, '1');
@@ -97,7 +120,7 @@ function TossSuccessInner() {
             : '';
         setCardSummary([company, number].filter(Boolean).join(' '));
         setStatus('ok');
-        setMessage('카드 등록이 완료되었습니다.\n이제 결제를 진행해주세요.');
+        setMessage(cardSuccessPresentation(nextIntent, nextPlan).message);
       } catch {
         if (cancelled) return;
         setStatus('error');
@@ -112,7 +135,7 @@ function TossSuccessInner() {
 
   return (
     <div className="max-w-[560px] mx-auto py-16 px-6 text-center">
-      <h1 className="text-xl font-bold mb-4">토스 카드 등록</h1>
+      <h1 className="text-xl font-bold mb-4">{cardSuccessPresentation(intent, plan).title}</h1>
       {status === 'loading' && (
         <p className="text-zinc-600">빌링키를 저장하는 중입니다…</p>
       )}
@@ -126,10 +149,10 @@ function TossSuccessInner() {
           )}
           <div className="flex justify-center">
             <Link
-              href={`/subscribe?plan=${plan}`}
+              href={cardSuccessPresentation(intent, plan).href}
               className="inline-flex items-center justify-center rounded-lg bg-blue-600 px-5 py-2.5 font-semibold text-white hover:bg-blue-700"
             >
-              결제 진행하기
+              {cardSuccessPresentation(intent, plan).actionLabel}
             </Link>
           </div>
         </>
