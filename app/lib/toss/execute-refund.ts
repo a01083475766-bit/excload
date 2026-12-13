@@ -75,6 +75,7 @@ export async function executeTossRefund(input: {
       plan: true,
       createdAt: true,
       paymentProvider: true,
+      stripeSubscriptionId: true,
       tossPaymentKey: true,
     },
   });

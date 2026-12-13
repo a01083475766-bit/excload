@@ -9,6 +9,7 @@ import {
   isPaidDbPlan,
 } from '@/app/lib/subscription/plan-change';
 import { applyGraceExpiryIfNeeded } from '@/app/lib/subscription/payment-failure';
+import { liveStripeSubscriptionWhere } from '@/app/lib/subscription/current-stripe-subscription';
 import { displayedSubscriptionCancel } from '@/app/lib/subscription/displayed-cancel';
 
 export async function GET() {
@@ -53,10 +54,10 @@ export async function GET() {
 
     const subscription = await prisma.subscription.findFirst({
       where: {
-        userId: user.id,
+        ...liveStripeSubscriptionWhere(user.id),
         status: { in: ['active', 'trialing', 'past_due', 'unpaid'] },
       },
-      orderBy: { updatedAt: 'desc' },
+      orderBy: { currentPeriodEnd: 'desc' },
       select: {
         status: true,
         cancelAtPeriodEnd: true,

@@ -9,6 +9,10 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/app/lib/prisma';
+import {
+  isLiveStripeSubscription,
+  liveStripeSubscriptionWhere,
+} from '@/app/lib/subscription/current-stripe-subscription';
 import { executeTossBillingCharge } from '@/app/lib/toss/execute-billing-charge';
 import { isPaidDbPlan } from '@/app/lib/subscription/plan-change';
 import { applyGraceExpiryIfNeeded } from '@/app/lib/subscription/payment-failure';
@@ -52,14 +56,15 @@ async function runTossSubscriptionRenew() {
 
   for (const user of candidates) {
     const activeStripe = await prisma.subscription.findFirst({
-      where: {
-        userId: user.id,
-        status: { in: ['active', 'trialing', 'past_due'] },
-        stripeSubscriptionId: { not: '' },
+      where: liveStripeSubscriptionWhere(user.id, now),
+      select: {
+        status: true,
+        stripeSubscriptionId: true,
+        currentPeriodEnd: true,
+        paymentProvider: true,
       },
-      select: { id: true },
     });
-    if (activeStripe) {
+    if (isLiveStripeSubscription(activeStripe, now)) {
       results.push({ userId: user.id, ok: false, error: 'STRIPE_ACTIVE_SKIP' });
       continue;
     }

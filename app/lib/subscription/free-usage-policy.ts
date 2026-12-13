@@ -1,5 +1,8 @@
+import type { Prisma, PrismaClient } from '@prisma/client';
 import { prisma } from '@/app/lib/prisma';
 import { getMonthlyGrantForPlan } from '@/app/lib/open-beta-policy';
+
+type UsageDb = Prisma.TransactionClient | PrismaClient;
 
 export const PAID_ACCESS_ENDED_FREE_USAGE = 'PAID_ACCESS_ENDED_FREE_USAGE';
 
@@ -83,10 +86,14 @@ export function freeUsageTarget(preserved: number, now = new Date()): number {
 }
 
 /** 유료 권한이 끝난 뒤 무료 회원 사용량으로 맞춘다. 관리자 지급과 구매분은 남긴다. */
-export async function applyFreeMemberUsage(userId: string, now = new Date()): Promise<number> {
+export async function applyFreeMemberUsage(
+  userId: string,
+  now = new Date(),
+  db: UsageDb = prisma,
+): Promise<number> {
   const [user, rows] = await Promise.all([
-    prisma.user.findUnique({ where: { id: userId }, select: { points: true } }),
-    prisma.pointHistory.findMany({
+    db.user.findUnique({ where: { id: userId }, select: { points: true } }),
+    db.pointHistory.findMany({
       where: { userId },
       select: { change: true, reason: true, createdAt: true },
       orderBy: { createdAt: 'asc' },
@@ -95,12 +102,12 @@ export async function applyFreeMemberUsage(userId: string, now = new Date()): Pr
   if (!user) return 0;
   const target = freeUsageTarget(preservedPointsAfterUsage(rows), now);
   if (user.points === target) return target;
-  const updated = await prisma.user.updateMany({
+  const updated = await db.user.updateMany({
     where: { id: userId, points: user.points },
     data: { points: target },
   });
   if (updated.count === 1 && target !== user.points) {
-    await prisma.pointHistory.create({
+    await db.pointHistory.create({
       data: {
         userId,
         change: target - user.points,

@@ -14,6 +14,7 @@ import {
   isPaidDbPlan,
   type PlanIntervalKey,
 } from '@/app/lib/subscription/plan-change';
+import { liveStripeSubscriptionWhere } from '@/app/lib/subscription/current-stripe-subscription';
 import { hasOpenRefundRequest } from '@/app/lib/toss/execute-refund';
 
 function parseTargetPlan(body: unknown): PlanIntervalKey | null {
@@ -33,11 +34,8 @@ async function resolveApplyAt(userId: string, currentPlan: 'PRO' | 'YEARLY'): Pr
   }
 
   const subscription = await prisma.subscription.findFirst({
-    where: {
-      userId,
-      status: { in: ['active', 'trialing', 'past_due'] },
-    },
-    orderBy: { updatedAt: 'desc' },
+    where: liveStripeSubscriptionWhere(userId),
+    orderBy: { currentPeriodEnd: 'desc' },
     select: { currentPeriodEnd: true },
   });
   if (subscription?.currentPeriodEnd && subscription.currentPeriodEnd.getTime() > Date.now()) {
@@ -60,11 +58,8 @@ async function syncStripePlanAtPeriodEnd(
   if (!priceId) return { ok: true };
 
   const existing = await prisma.subscription.findFirst({
-    where: {
-      userId,
-      status: { in: ['active', 'trialing', 'past_due'] },
-    },
-    orderBy: { updatedAt: 'desc' },
+    where: liveStripeSubscriptionWhere(userId),
+    orderBy: { currentPeriodEnd: 'desc' },
   });
   if (!existing?.stripeSubscriptionId) return { ok: true };
 

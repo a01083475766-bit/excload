@@ -71,7 +71,14 @@ export async function GET(request: NextRequest) {
       }),
       prisma.payment.findMany({
         where: { id: { in: paymentIds } },
-        select: { id: true, amount: true, plan: true, paymentProvider: true, createdAt: true },
+        select: {
+          id: true,
+          amount: true,
+          plan: true,
+          paymentProvider: true,
+          stripeSubscriptionId: true,
+          createdAt: true,
+        },
       }),
       prisma.paymentCancellation.findMany({
         where: { paymentId: { in: paymentIds } },
@@ -182,6 +189,8 @@ export async function GET(request: NextRequest) {
                       userId: row.userId,
                       plan: payment.plan,
                       createdAt: payment.createdAt,
+                      paymentProvider: payment.paymentProvider,
+                      stripeSubscriptionId: payment.stripeSubscriptionId,
                     })
                   : false,
               }

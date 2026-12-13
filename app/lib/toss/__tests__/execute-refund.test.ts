@@ -3,16 +3,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const { prisma, invokeTossProxy } = vi.hoisted(() => ({
   invokeTossProxy: vi.fn(),
   prisma: {
-    payment: { findUnique: vi.fn(), findFirst: vi.fn() },
+    payment: { findUnique: vi.fn(), findMany: vi.fn() },
     paymentCancellation: {
       aggregate: vi.fn(),
       findUnique: vi.fn(),
       findFirst: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
+      groupBy: vi.fn(),
     },
     user: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
-    subscription: { findFirst: vi.fn() },
+    subscription: { findFirst: vi.fn(), findMany: vi.fn() },
+    entitlement: { findMany: vi.fn(), updateMany: vi.fn() },
     pointHistory: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn() },
     $transaction: vi.fn(),
   },
@@ -49,7 +51,8 @@ describe('executeTossRefund', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     prisma.payment.findUnique.mockResolvedValue(payment);
-    prisma.payment.findFirst.mockResolvedValue(null);
+    prisma.payment.findMany.mockResolvedValue([]);
+    prisma.paymentCancellation.groupBy.mockResolvedValue([]);
     prisma.paymentCancellation.aggregate.mockResolvedValue({ _sum: { cancelAmount: 0 }, _count: { _all: 0 } });
     prisma.paymentCancellation.findFirst.mockResolvedValue(null);
     prisma.paymentCancellation.create.mockImplementation(async ({ data }) => ({ id: 'cancel-1', ...data }));
@@ -62,6 +65,8 @@ describe('executeTossRefund', () => {
     prisma.user.update.mockResolvedValue({});
     prisma.user.updateMany.mockResolvedValue({ count: 1 });
     prisma.subscription.findFirst.mockResolvedValue(null);
+    prisma.subscription.findMany.mockResolvedValue([]);
+    prisma.entitlement.findMany.mockResolvedValue([]);
     prisma.pointHistory.findMany.mockResolvedValue([]);
     prisma.pointHistory.findFirst.mockResolvedValue(null);
     prisma.pointHistory.create.mockResolvedValue({});
@@ -112,7 +117,7 @@ describe('executeTossRefund', () => {
   });
 
   it('does not end a newer paid subscription when an older payment is refunded', async () => {
-    prisma.payment.findFirst.mockResolvedValue({ id: 'pay-new' });
+    prisma.payment.findMany.mockResolvedValue([{ id: 'pay-new', amount: 4000 }]);
     invokeTossProxy.mockResolvedValueOnce({ ok: true, balanceAmount: 4000, uncertain: false });
     invokeTossProxy.mockResolvedValueOnce({
       ok: true,

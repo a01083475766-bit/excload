@@ -1,4 +1,8 @@
 import { prisma } from '@/app/lib/prisma';
+import {
+  isLiveStripeSubscription,
+  liveStripeSubscriptionWhere,
+} from '@/app/lib/subscription/current-stripe-subscription';
 import { applyFreeMemberUsage } from '@/app/lib/subscription/free-usage-policy';
 import { isPaidDbPlan } from '@/app/lib/subscription/plan-change';
 
@@ -21,28 +25,29 @@ export function paidPeriodRemains(user: CancelPeriodUser, now = new Date()): boo
   return user.nextBillingDate.getTime() > now.getTime();
 }
 
-async function hasActiveStripeSubscription(userId: string): Promise<boolean> {
+async function hasActiveStripeSubscription(userId: string, now: Date): Promise<boolean> {
   const row = await prisma.subscription.findFirst({
-    where: {
-      userId,
-      status: { in: ['active', 'trialing', 'past_due'] },
-      stripeSubscriptionId: { not: '' },
+    where: liveStripeSubscriptionWhere(userId, now),
+    select: {
+      status: true,
+      stripeSubscriptionId: true,
+      currentPeriodEnd: true,
+      paymentProvider: true,
     },
-    select: { id: true },
   });
-  return Boolean(row);
+  return isLiveStripeSubscription(row, now);
 }
 
 /**
  * 해지 예약의 이용 기간이 끝나면 FREE로 한 번만 바꾼다.
  * 유료 사용량은 무료 회원 기준으로 맞추고, 관리자 지급과 구매분은 남긴다.
- * Stripe 구독이 있으면 Stripe 이벤트가 기간을 관리한다.
+ * 기간이 남은 Stripe 구독이 있으면 Stripe 이벤트가 그 기간을 관리한다.
  */
 export async function expireCancelledPaidPeriod(
   userId: string,
   now = new Date(),
 ): Promise<'expired' | 'skipped_stripe' | 'unchanged'> {
-  if (await hasActiveStripeSubscription(userId)) return 'skipped_stripe';
+  if (await hasActiveStripeSubscription(userId, now)) return 'skipped_stripe';
   const updated = await prisma.user.updateMany({
     where: {
       id: userId,

@@ -25,14 +25,7 @@ describe('paid period expiry', () => {
       { change: 95000, reason: 'TOSS_PAYMENT_RESET', createdAt: new Date('2026-01-01T00:00:00Z') },
     ]);
     prisma.pointHistory.create.mockResolvedValue({});
-    let planWrites = 0;
-    prisma.user.updateMany.mockImplementation(async ({ data }: { data?: { plan?: string } }) => {
-      if (data?.plan === 'FREE') {
-        planWrites += 1;
-        return { count: planWrites === 1 ? 1 : 0 };
-      }
-      return { count: 1 };
-    });
+    prisma.user.updateMany.mockImplementation(async () => ({ count: 1 }));
   });
 
   it('keeps access until the billing date and expires only a cancelled paid period', () => {
@@ -55,7 +48,21 @@ describe('paid period expiry', () => {
     prisma.user.updateMany.mockResolvedValueOnce({ count: 0 });
     expect(await expireCancelledPaidPeriod('user-1')).toBe('unchanged');
 
-    prisma.subscription.findFirst.mockResolvedValue({ id: 'sub-1' });
+    prisma.subscription.findFirst.mockResolvedValue({
+      id: 'sub-old',
+      status: 'active',
+      stripeSubscriptionId: 'sub_old',
+      currentPeriodEnd: null,
+      paymentProvider: null,
+    });
+    expect(await expireCancelledPaidPeriod('stale-stripe-user')).toBe('expired');
+
+    prisma.subscription.findFirst.mockResolvedValue({
+      status: 'active',
+      stripeSubscriptionId: 'sub_live',
+      currentPeriodEnd: new Date(Date.now() + 86_400_000),
+      paymentProvider: 'STRIPE',
+    });
     expect(await expireCancelledPaidPeriod('stripe-user')).toBe('skipped_stripe');
   });
 });
