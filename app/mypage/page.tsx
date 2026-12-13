@@ -55,6 +55,7 @@ interface RefundPaymentOption {
   provider: string;
   providerLabel: string;
   paidAt: string;
+  accessEndsAt: string | null;
   refundedAmount: number;
   remainingAmount: number;
   selectable: boolean;
@@ -1278,7 +1279,21 @@ export default function MyPage() {
                             : '환불 가능 잔액은 카드 취소가 가능한 최대 금액이며, 확정 환불 금액은 검토 후 결정됩니다. 신청 시 잔여 사용량은 보류되고 다음 정기결제도 보류됩니다.'}
                         </p>
                       </div>
-                    ) : null}
+                    ) : (
+                      <div className="mt-4 border-t border-zinc-200 pt-4 dark:border-zinc-700">
+                        <button
+                          type="button"
+                          onClick={handleRefundRequest}
+                          disabled={isRequestingRefund || refundState.hasPendingRefund}
+                          className="rounded-lg border border-blue-300 px-4 py-2 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-60 dark:hover:bg-blue-950/30"
+                        >
+                          {refundState.hasPendingRefund ? '환불 신청 완료' : '환불 신청하기'}
+                        </button>
+                        <p className="mt-2 text-xs leading-relaxed text-zinc-500">
+                          이용 기간이 끝난 결제는 일반 환불 신청에 표시되지 않습니다.
+                        </p>
+                      </div>
+                    )}
 
                     <div className="mt-6 pt-5 border-t border-zinc-200 dark:border-zinc-700">
                       <button
@@ -1648,11 +1663,22 @@ export default function MyPage() {
                 </div>
               ) : null}
               {refundListStatus === 'ready' && refundState.payments.length === 0 ? (
-                <p className="rounded border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-600">환불 신청할 수 있는 결제가 없습니다.</p>
+                <div className="px-2 py-6 text-center">
+                  <p className="text-sm font-semibold text-zinc-900">현재 환불을 신청할 수 있는 결제 내역이 없습니다.</p>
+                  <p className="mx-auto mt-2 max-w-sm text-xs leading-relaxed text-zinc-500">
+                    이용 기간이 종료된 결제는 일반 환불 신청 대상에서 제외됩니다. 중복 결제, 결제 오류 및 기타 환불 관련 사항은 고객문의를 이용해 주세요.
+                  </p>
+                  <Link href="/contact" className="mt-4 inline-flex rounded border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-800 hover:bg-zinc-50">
+                    고객문의 바로가기
+                  </Link>
+                </div>
               ) : null}
-              {refundListStatus === 'ready' ? refundState.payments.map((row) => {
+              {refundListStatus === 'ready' && refundState.payments.length > 0 ? refundState.payments.map((row) => {
                 const selected = selectedRefundPayment?.id === row.id;
                 const paidLabel = new Date(row.paidAt).toLocaleDateString('ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit' }).replace(/\. /g, '.').replace(/\.$/, '');
+                const accessEndLabel = row.accessEndsAt
+                  ? new Date(row.accessEndsAt).toLocaleDateString('ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit' }).replace(/\. /g, '.').replace(/\.$/, '')
+                  : '-';
                 return (
                   <label key={row.id} className={`block cursor-pointer border px-3 py-2 text-sm ${selected ? 'border-blue-600' : 'border-zinc-300'}`}>
                     <span className="flex items-center justify-between gap-3">
@@ -1664,6 +1690,7 @@ export default function MyPage() {
                     </span>
                     <span className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs text-zinc-600">
                       <span>결제일</span><span className="text-right text-zinc-900">{paidLabel}</span>
+                      <span>이용 종료일</span><span className="text-right text-zinc-900">{accessEndLabel}</span>
                       <span>결제 수단</span><span className="text-right text-zinc-900">{row.providerLabel || row.provider}</span>
                       <span>최초 결제금액</span><span className="text-right text-zinc-900">{row.amount.toLocaleString()}원</span>
                       <span>기존 환불금액</span><span className="text-right text-zinc-900">{(row.refundedAmount ?? 0).toLocaleString()}원</span>
@@ -1673,31 +1700,37 @@ export default function MyPage() {
                   </label>
                 );
               }) : null}
-              <label className="block text-xs text-zinc-500">
-                환불 신청 사유
-                <textarea value={refundReason} onChange={(event) => setRefundReason(event.target.value)} placeholder="환불을 신청하는 이유를 입력해 주세요." className="mt-1 w-full rounded border border-zinc-300 px-2 py-1.5 text-sm text-zinc-900" rows={3} />
-              </label>
-              <p className="text-xs leading-relaxed text-zinc-500">환불 금액은 관리자 검토 후 결정됩니다. 환불 검토 중에는 잔여 사용량과 다음 정기결제가 보류됩니다.</p>
-              {selectedRefundIsToss ? (
-                <p className="text-xs leading-relaxed text-zinc-600">토스페이먼츠 결제는 결제카드 승인 취소로 환불됩니다. 계좌정보는 필요하지 않습니다.</p>
-              ) : selectedRefundPayment ? (
-                <div className="space-y-2">
-                  <input type="text" placeholder="은행명" value={refundBankName} onChange={(e) => setRefundBankName(e.target.value)} className="w-full rounded border border-zinc-300 px-2 py-1.5 text-sm" />
-                  <input type="text" placeholder="계좌번호" value={refundAccountNumber} onChange={(e) => setRefundAccountNumber(e.target.value)} className="w-full rounded border border-zinc-300 px-2 py-1.5 text-sm" />
-                  <input type="text" placeholder="예금주명" value={refundAccountHolder} onChange={(e) => setRefundAccountHolder(e.target.value)} className="w-full rounded border border-zinc-300 px-2 py-1.5 text-sm" />
-                  <input type="email" placeholder="회신 이메일" value={refundReplyEmail} onChange={(e) => setRefundReplyEmail(e.target.value)} className="w-full rounded border border-zinc-300 px-2 py-1.5 text-sm" />
-                </div>
+              {refundListStatus === 'ready' && refundState.payments.length > 0 ? (
+                <>
+                  <label className="block text-xs text-zinc-500">
+                    환불 신청 사유
+                    <textarea value={refundReason} onChange={(event) => setRefundReason(event.target.value)} placeholder="환불을 신청하는 이유를 입력해 주세요." className="mt-1 w-full rounded border border-zinc-300 px-2 py-1.5 text-sm text-zinc-900" rows={3} />
+                  </label>
+                  <p className="text-xs leading-relaxed text-zinc-500">환불 금액은 관리자 검토 후 결정됩니다. 환불 검토 중에는 잔여 사용량과 다음 정기결제가 보류됩니다.</p>
+                  {selectedRefundIsToss ? (
+                    <p className="text-xs leading-relaxed text-zinc-600">토스페이먼츠 결제는 결제카드 승인 취소로 환불됩니다. 계좌정보는 필요하지 않습니다.</p>
+                  ) : selectedRefundPayment ? (
+                    <div className="space-y-2">
+                      <input type="text" placeholder="은행명" value={refundBankName} onChange={(e) => setRefundBankName(e.target.value)} className="w-full rounded border border-zinc-300 px-2 py-1.5 text-sm" />
+                      <input type="text" placeholder="계좌번호" value={refundAccountNumber} onChange={(e) => setRefundAccountNumber(e.target.value)} className="w-full rounded border border-zinc-300 px-2 py-1.5 text-sm" />
+                      <input type="text" placeholder="예금주명" value={refundAccountHolder} onChange={(e) => setRefundAccountHolder(e.target.value)} className="w-full rounded border border-zinc-300 px-2 py-1.5 text-sm" />
+                      <input type="email" placeholder="회신 이메일" value={refundReplyEmail} onChange={(e) => setRefundReplyEmail(e.target.value)} className="w-full rounded border border-zinc-300 px-2 py-1.5 text-sm" />
+                    </div>
+                  ) : null}
+                  <label className="flex items-start gap-2 text-sm text-zinc-700">
+                    <input type="checkbox" className="mt-0.5" checked={refundAcknowledged} onChange={(event) => setRefundAcknowledged(event.target.checked)} />
+                    환불 신청 안내사항을 확인했습니다.
+                  </label>
+                </>
               ) : null}
-              <label className="flex items-start gap-2 text-sm text-zinc-700">
-                <input type="checkbox" className="mt-0.5" checked={refundAcknowledged} onChange={(event) => setRefundAcknowledged(event.target.checked)} />
-                환불 신청 안내사항을 확인했습니다.
-              </label>
             </div>
             <div className="flex shrink-0 justify-end gap-2 border-t border-zinc-200 px-4 py-3">
               <button type="button" onClick={() => setShowRefundModal(false)} className="rounded border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-700">닫기</button>
-              <button type="button" onClick={() => void submitManualRefund()} disabled={!canSubmitRefund} className="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-zinc-300">
-                {isRequestingRefund ? '신청 중...' : '환불 신청하기'}
-              </button>
+              {refundState.payments.length > 0 ? (
+                <button type="button" onClick={() => void submitManualRefund()} disabled={!canSubmitRefund} className="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-zinc-300">
+                  {isRequestingRefund ? '신청 중...' : '환불 신청하기'}
+                </button>
+              ) : null}
             </div>
           </div>
         </div>

@@ -1,4 +1,8 @@
+import { addBillingPeriod, isPaidDbPlan, type PaidDbPlan } from '@/app/lib/subscription/plan-change';
+
 export const OPEN_REFUND_REQUEST_STATUSES = ['REQUESTED', 'APPROVED', 'PROCESSING', 'NEEDS_REVIEW'] as const;
+export const REFUND_PERIOD_UNKNOWN = '이용 기간을 확인할 수 없어 일반 환불 신청 대상이 아닙니다.';
+export const REFUND_PERIOD_ENDED = '이용 기간이 종료되어 일반 환불 신청 대상이 아닙니다.';
 
 export interface RefundPaymentOption {
   id: string;
@@ -8,6 +12,7 @@ export interface RefundPaymentOption {
   provider: string;
   providerLabel: string;
   paidAt: string;
+  accessEndsAt: string | null;
   refundedAmount: number;
   remainingAmount: number;
   selectable: boolean;
@@ -57,6 +62,12 @@ export function selectRefundPaymentId(
   return selectable.length === 1 ? selectable[0].id : '';
 }
 
+/** 결제 당시 플랜으로 부여된 이용 종료 시각. 현재 회원 플랜이나 다음 청구일은 쓰지 않는다. */
+export function refundAccessEndsAt(plan: string, paidAt: Date): Date | null {
+  if (!isPaidDbPlan(plan) || Number.isNaN(paidAt.getTime())) return null;
+  return addBillingPeriod(paidAt, plan as PaidDbPlan);
+}
+
 export function describeRefundPayment(input: {
   id: string;
   amount: number;
@@ -68,14 +79,23 @@ export function describeRefundPayment(input: {
   paidAt: Date;
   refundedAmount: number;
   hasOpenRequest: boolean;
+  now?: Date;
 }): RefundPaymentOption {
+  const now = input.now ?? new Date();
   const provider = input.paymentProvider === 'TOSS' || input.hasTossPaymentKey
     ? 'TOSS'
     : input.paymentProvider || 'STRIPE';
   const refundedAmount = Math.max(0, input.refundedAmount);
   const remainingAmount = Math.max(0, input.amount - refundedAmount);
+  const accessEnd = refundAccessEndsAt(input.plan, input.paidAt);
   const blockedReason = isConfirmedStripeTestPayment(input)
     ? STRIPE_TEST_REFUND_BLOCK
+    : input.amount <= 0
+      ? '승인된 결제가 아닙니다.'
+    : !accessEnd
+      ? REFUND_PERIOD_UNKNOWN
+    : accessEnd.getTime() <= now.getTime()
+      ? REFUND_PERIOD_ENDED
     : remainingAmount <= 0
     ? '이미 전액 환불된 결제입니다.'
     : input.hasOpenRequest
@@ -89,6 +109,7 @@ export function describeRefundPayment(input: {
     provider,
     providerLabel: refundProviderLabel(provider),
     paidAt: input.paidAt.toISOString(),
+    accessEndsAt: accessEnd ? accessEnd.toISOString() : null,
     refundedAmount,
     remainingAmount,
     selectable: blockedReason === null,

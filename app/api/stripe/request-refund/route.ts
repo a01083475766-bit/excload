@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/auth';
 import { prisma } from '@/app/lib/prisma';
-import { isConfirmedStripeTestPayment, STRIPE_TEST_REFUND_BLOCK } from '@/app/lib/toss/refund-payment-options';
+import { describeRefundPayment } from '@/app/lib/toss/refund-payment-options';
 
 const REFUND_WINDOW_DAYS = 7;
 
@@ -61,22 +61,32 @@ export async function POST(_request: NextRequest) {
       );
     }
 
-    if (isConfirmedStripeTestPayment({
-      paymentProvider: latestPayment.paymentProvider,
-      hasTossPaymentKey: Boolean(latestPayment.tossPaymentKey),
-      stripeSessionId: latestPayment.stripeSessionId,
-      hasStripeLedger: Boolean(latestPayment.stripeInvoiceId || latestPayment.stripeSubscriptionId),
-    })) {
-      return NextResponse.json({ error: STRIPE_TEST_REFUND_BLOCK }, { status: 400 });
-    }
-
     const refunded = await prisma.paymentCancellation.aggregate({
       where: { paymentId: latestPayment.id, status: 'SUCCEEDED' },
       _sum: { cancelAmount: true },
     });
     const refundedAmount = refunded._sum.cancelAmount ?? 0;
-    if (latestPayment.amount - refundedAmount <= 0) {
-      return NextResponse.json({ error: '이미 전액 환불된 결제입니다.' }, { status: 400 });
+    const openForPayment = await prisma.refundRequest.findFirst({
+      where: {
+        paymentId: latestPayment.id,
+        status: { in: ['REQUESTED', 'APPROVED', 'PROCESSING', 'NEEDS_REVIEW'] },
+      },
+      select: { id: true },
+    });
+    const eligibility = describeRefundPayment({
+      id: latestPayment.id,
+      amount: latestPayment.amount,
+      plan: latestPayment.plan,
+      paymentProvider: latestPayment.paymentProvider,
+      hasTossPaymentKey: Boolean(latestPayment.tossPaymentKey),
+      stripeSessionId: latestPayment.stripeSessionId,
+      hasStripeLedger: Boolean(latestPayment.stripeInvoiceId || latestPayment.stripeSubscriptionId),
+      paidAt: latestPayment.createdAt,
+      refundedAmount,
+      hasOpenRequest: Boolean(openForPayment),
+    });
+    if (!eligibility.selectable) {
+      return NextResponse.json({ error: eligibility.blockedReason }, { status: 400 });
     }
 
     const isToss = latestPayment.paymentProvider === 'TOSS' || Boolean(latestPayment.tossPaymentKey);

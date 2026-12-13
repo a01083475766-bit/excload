@@ -116,6 +116,7 @@ describe('cancel, refund, card, and withdrawal', () => {
       id: 'pay-1',
       createdAt: new Date(),
       amount: 4000,
+      plan: 'PRO',
       userId: 'user-1',
       paymentProvider: 'TOSS',
       tossPaymentKey: 'pay_key',
@@ -167,7 +168,7 @@ describe('cancel, refund, card, and withdrawal', () => {
     expect(foreign.status).toBe(404);
   });
 
-  it('rejects only a cs_test_ checkout and keeps an invoice-only Stripe payment', async () => {
+  it('rejects a test checkout, an ended period, and a Stripe payment with no confirmable period', async () => {
     getServerSession.mockResolvedValue({ user: { email: 'member@example.com' } });
     prisma.user.findUnique.mockResolvedValue({
       id: 'user-1',
@@ -179,6 +180,7 @@ describe('cancel, refund, card, and withdrawal', () => {
       id: 'pay-test',
       createdAt: new Date('2026-05-14T00:00:00Z'),
       amount: 4000,
+      plan: 'PRO',
       paymentProvider: 'STRIPE',
       tossPaymentKey: null,
       stripeSessionId: 'cs_test_123',
@@ -204,25 +206,51 @@ describe('cancel, refund, card, and withdrawal', () => {
       id: 'pay-invoice',
       createdAt: new Date('2026-05-14T00:00:00Z'),
       amount: 4000,
+      plan: 'PRO',
       paymentProvider: null,
       tossPaymentKey: null,
       stripeSessionId: null,
       stripeInvoiceId: 'in_123',
       stripeSubscriptionId: 'sub_123',
     });
-    prisma.pointHistory.findFirst.mockResolvedValue(null);
-    const kept = await requestRefund(
+    const ended = await requestRefund(
       jsonRequest('http://localhost/api/stripe/request-refund', {
         paymentId: 'pay-invoice',
-        customerReason: '정기결제 환불 검토',
+        customerReason: '기간이 끝난 정기결제',
         bankName: '은행',
         accountNumber: '1234567890',
         accountHolder: '회원',
         replyEmail: 'member@example.com',
       })
     );
-    expect(kept.status).toBe(200);
-    expect(prisma.refundRequest.create).toHaveBeenCalled();
+    expect(ended.status).toBe(400);
+    expect((await ended.json()).error).toContain('이용 기간이 종료');
+    expect(prisma.refundRequest.create).not.toHaveBeenCalled();
+
+    prisma.payment.findFirst.mockResolvedValue({
+      id: 'pay-unknown',
+      createdAt: new Date(),
+      amount: 4000,
+      plan: '',
+      paymentProvider: 'STRIPE',
+      tossPaymentKey: null,
+      stripeSessionId: null,
+      stripeInvoiceId: 'in_old',
+      stripeSubscriptionId: 'sub_old',
+    });
+    const unknown = await requestRefund(
+      jsonRequest('http://localhost/api/stripe/request-refund', {
+        paymentId: 'pay-unknown',
+        customerReason: '기간을 알 수 없는 결제',
+        bankName: '은행',
+        accountNumber: '1234567890',
+        accountHolder: '회원',
+        replyEmail: 'member@example.com',
+      })
+    );
+    expect(unknown.status).toBe(400);
+    expect((await unknown.json()).error).toContain('이용 기간을 확인');
+    expect(prisma.refundRequest.create).not.toHaveBeenCalled();
   });
 
   it('returns a system error when the refund transaction fails and does not report success', async () => {
@@ -237,6 +265,7 @@ describe('cancel, refund, card, and withdrawal', () => {
       id: 'pay-1',
       createdAt: new Date(),
       amount: 4000,
+      plan: 'PRO',
       paymentProvider: 'TOSS',
       tossPaymentKey: 'pay_key',
     });
