@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { signOut, useSession } from 'next-auth/react';
@@ -19,6 +19,7 @@ import {
 import { useUserStore } from '@/app/store/userStore';
 import { formatPhoneDisplay, formatPhoneForInput } from '@/app/utils/format-phone';
 import { FAVORITE_MALLS_KEY, removeLocalStorageForUser } from '@/app/lib/scoped-local-storage';
+import { selectRefundPaymentId } from '@/app/lib/toss/refund-payment-options';
 
 interface SubscriptionState {
   status: string | null;
@@ -104,6 +105,11 @@ export default function MyPage() {
     paymentProvider: null,
   });
   const [showCancelDialog, setShowCancelDialog] = useState(false);
+  const [subscriptionNotice, setSubscriptionNotice] = useState<null | {
+    kind: 'reserved' | 'resumed';
+    periodEnd: string;
+    points: number;
+  }>(null);
   const [cardLoadError, setCardLoadError] = useState('');
   const [cardLoaded, setCardLoaded] = useState(false);
   const [tossCardState, setTossCardState] = useState<TossCardState>({
@@ -141,8 +147,9 @@ export default function MyPage() {
   const [refundListError, setRefundListError] = useState('');
   const [refundPaymentId, setRefundPaymentId] = useState('');
   const [refundReason, setRefundReason] = useState('');
+  const [refundAcknowledged, setRefundAcknowledged] = useState(false);
+  const refundSubmitLock = useRef(false);
   const [showRefundModal, setShowRefundModal] = useState(false);
-  const [refundGuideMessage, setRefundGuideMessage] = useState('');
   const [refundBankName, setRefundBankName] = useState('');
   const [refundAccountNumber, setRefundAccountNumber] = useState('');
   const [refundAccountHolder, setRefundAccountHolder] = useState('');
@@ -378,12 +385,7 @@ export default function MyPage() {
         status: data?.refundRequest?.status ?? null,
         payments,
       });
-      const firstSelectable = payments.find((row) => row.selectable && row.id);
-      setRefundPaymentId((current) => {
-        const currentRow = payments.find((row) => row.id === current);
-        if (currentRow?.selectable) return current;
-        return firstSelectable?.id || '';
-      });
+      setRefundPaymentId((current) => selectRefundPaymentId(payments, current));
       setRefundListStatus('ready');
     } catch (error) {
       console.error('[MyPage] 환불 상태 조회 실패:', error);
@@ -600,6 +602,12 @@ export default function MyPage() {
         currentPeriodEnd: data.currentPeriodEnd ?? prev.currentPeriodEnd,
       }));
       if (data.cancelAtPeriodEnd) setPendingPlanChange(null);
+      setSubscriptionNotice({
+        kind: data.cancelAtPeriodEnd ? 'reserved' : 'resumed',
+        periodEnd: currentPeriodEndLong,
+        points: user?.points ?? 0,
+      });
+      setShowCancelDialog(true);
       await fetchUser();
       const cardResponse = await fetch('/api/toss/card', { credentials: 'include' });
       if (cardResponse.ok) {
@@ -613,23 +621,18 @@ export default function MyPage() {
           cardNumberMask: typeof cardData?.cardNumberMask === 'string' ? cardData.cardNumberMask : null,
         });
       }
-      alert(
-        data.cancelAtPeriodEnd
-          ? '구독 취소가 예약되었습니다. 이미 결제한 이용 기간까지 사용할 수 있고, 다음 정기결제는 진행되지 않습니다.'
-          : '구독 취소가 철회되었습니다. 다음 결제일에 정기결제가 다시 진행됩니다.'
-      );
     } catch (error) {
       console.error('[MyPage] 구독 취소/철회 실패:', error);
       alert('구독 상태 변경 중 오류가 발생했습니다.');
     } finally {
       setIsUpdatingSubscription(false);
-      setShowCancelDialog(false);
     }
   };
 
   const handleSubscriptionToggle = async () => {
     if (!hasPaidPlan || isUpdatingSubscription) return;
     if (!subscriptionState.cancelAtPeriodEnd) {
+      setSubscriptionNotice(null);
       setShowCancelDialog(true);
       return;
     }
@@ -685,14 +688,7 @@ export default function MyPage() {
       return;
     }
 
-    const ok = window.confirm(
-      '환불 신청 정보를 입력하면 접수됩니다.\n청약철회에 해당하면 접수일부터 3영업일 이내에 환급합니다.\n표시된 잔액은 카드 취소 가능 최대 금액이며, 확정 환불 금액은 검토 후 결정됩니다.\n진행하시겠습니까?'
-    );
-    if (!ok) return;
-
-    setRefundGuideMessage(
-      '환불 가능 잔액은 카드 취소가 가능한 최대 금액입니다. 실제 환불 금액은 검토 후 확정됩니다. 청약철회에 해당하면 접수일부터 3영업일 이내에 환급합니다.'
-    );
+    setRefundAcknowledged(false);
     setRefundBankName('');
     setRefundAccountNumber('');
     setRefundAccountHolder('');
@@ -706,11 +702,14 @@ export default function MyPage() {
   const canSubmitRefund = Boolean(
     selectedRefundPayment
     && refundReason.trim().length >= 2
+    && refundAcknowledged
     && refundListStatus === 'ready'
     && !isRequestingRefund,
   );
 
   const submitManualRefund = async () => {
+    if (refundSubmitLock.current) return;
+    refundSubmitLock.current = true;
     const bankName = refundBankName.trim();
     const accountNumber = refundAccountNumber.trim();
     const accountHolder = refundAccountHolder.trim();
@@ -718,14 +717,17 @@ export default function MyPage() {
     const customerReason = refundReason.trim();
 
     if (!selectedRefundPayment) {
+      refundSubmitLock.current = false;
       alert('환불할 결제를 선택해 주세요.');
       return;
     }
     if (customerReason.length < 2) {
+      refundSubmitLock.current = false;
       alert('환불 신청 사유를 입력해 주세요.');
       return;
     }
     if (!selectedRefundIsToss && (!bankName || !accountNumber || !accountHolder || !replyEmail)) {
+      refundSubmitLock.current = false;
       alert('은행명, 계좌번호, 예금주, 회신 이메일을 모두 입력해 주세요.');
       return;
     }
@@ -768,6 +770,7 @@ export default function MyPage() {
       console.error('[MyPage] 환불 신청 실패:', error);
       alert('환불 신청 처리 중 오류가 발생했습니다.');
     } finally {
+      refundSubmitLock.current = false;
       setIsRequestingRefund(false);
     }
   };
@@ -1576,50 +1579,65 @@ export default function MyPage() {
       </main>
       {showCancelDialog && (
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/40 px-4">
-          <div className="w-full max-w-lg rounded-lg bg-white p-5 shadow-xl">
-            <h3 className="text-lg font-semibold text-zinc-900">구독을 취소하시겠습니까?</h3>
-            <p className="mt-2 text-sm leading-relaxed text-zinc-600">
-              구독을 취소하더라도 이미 결제한 이용 기간까지 유료 서비스를 이용할 수 있습니다. 결제금액은 자동으로 환불되지 않습니다.
-            </p>
-            <ul className="mt-3 space-y-1 text-sm text-zinc-700">
-              <li>{currentPeriodEndLong}까지 {user?.plan === 'YEARLY' ? '연간' : '월간'} 서비스 이용 가능</li>
-              <li>잔여 사용량 {(user?.points ?? 0).toLocaleString()} 유지</li>
-              {user?.plan === 'YEARLY' ? <li>이용 기간 중 매월 100,000 사용량 지급 유지</li> : null}
-              <li>다음 정기결제 {nextChargeAmount.toLocaleString()}원 중단</li>
-              <li>기존 결제금액은 자동 환불되지 않음</li>
-              <li>이용 기간 내 구독 취소 철회 가능</li>
-              <li>등록된 결제카드는 삭제되지 않음</li>
-            </ul>
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowCancelDialog(false)}
-                className="rounded border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-700"
-              >
-                계속 이용하기
-              </button>
-              <button
-                type="button"
-                onClick={() => void applySubscriptionAction('cancel')}
-                disabled={isUpdatingSubscription}
-                className="rounded bg-rose-600 px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-60"
-              >
-                {isUpdatingSubscription ? '처리 중...' : '구독 취소 확정'}
-              </button>
-            </div>
+          <div className="w-full max-w-lg rounded-lg border border-zinc-200 bg-white p-4 shadow-lg">
+            {subscriptionNotice?.kind === 'reserved' ? (
+              <>
+                <h3 className="text-base font-semibold text-zinc-900">구독 취소 예약 완료</h3>
+                <dl className="mt-3 space-y-1.5 text-sm text-zinc-700">
+                  <div className="flex justify-between gap-3"><dt>유료 서비스 이용 종료일</dt><dd className="font-medium text-zinc-900">{subscriptionNotice.periodEnd}</dd></div>
+                  <div className="flex justify-between gap-3"><dt>다음 정기결제</dt><dd className="font-medium text-zinc-900">중단</dd></div>
+                  <div className="flex justify-between gap-3"><dt>잔여 사용량</dt><dd className="font-medium text-zinc-900">{subscriptionNotice.points.toLocaleString()} 유지</dd></div>
+                  <div className="flex justify-between gap-3"><dt>구독 취소 철회</dt><dd className="font-medium text-zinc-900">이용 종료일 전까지 가능</dd></div>
+                </dl>
+                <p className="mt-3 text-xs leading-relaxed text-zinc-500">기존 결제는 자동으로 환불되지 않습니다. 환불이 필요하면 환불 신청을 따로 진행해 주세요.</p>
+                <div className="mt-4 flex justify-end">
+                  <button type="button" onClick={() => setShowCancelDialog(false)} className="rounded border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-800">확인</button>
+                </div>
+              </>
+            ) : subscriptionNotice?.kind === 'resumed' ? (
+              <>
+                <h3 className="text-base font-semibold text-zinc-900">구독 취소 철회</h3>
+                <p className="mt-2 text-sm leading-relaxed text-zinc-700">구독 취소가 철회되었습니다. 다음 결제일에 정기결제가 다시 진행됩니다. 기존 결제는 환불되지 않습니다.</p>
+                <div className="mt-4 flex justify-end">
+                  <button type="button" onClick={() => setShowCancelDialog(false)} className="rounded border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-800">확인</button>
+                </div>
+              </>
+            ) : (
+              <>
+                <h3 className="text-base font-semibold text-zinc-900">구독을 취소하시겠습니까?</h3>
+                <p className="mt-2 text-sm leading-relaxed text-zinc-600">
+                  이미 결제한 이용 기간까지 유료 서비스를 이용할 수 있습니다. 결제금액은 자동으로 환불되지 않습니다.
+                </p>
+                <ul className="mt-3 space-y-1 text-sm text-zinc-700">
+                  <li>{currentPeriodEndLong}까지 {user?.plan === 'YEARLY' ? '연간' : '월간'} 서비스 이용 가능</li>
+                  <li>잔여 사용량 {(user?.points ?? 0).toLocaleString()} 유지</li>
+                  {user?.plan === 'YEARLY' ? <li>이용 기간 중 매월 100,000 사용량 지급 유지</li> : null}
+                  <li>다음 정기결제 {nextChargeAmount.toLocaleString()}원 중단</li>
+                  <li>이용 기간 내 구독 취소 철회 가능</li>
+                  <li>등록된 결제카드는 삭제되지 않음</li>
+                </ul>
+                <div className="mt-4 flex justify-end gap-2">
+                  <button type="button" onClick={() => setShowCancelDialog(false)} className="rounded border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-700">계속 이용하기</button>
+                  <button type="button" onClick={() => void applySubscriptionAction('cancel')} disabled={isUpdatingSubscription} className="rounded bg-rose-600 px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-60">
+                    {isUpdatingSubscription ? '처리 중...' : '구독 취소 확정'}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
       {showRefundModal && (
-        <div className="fixed inset-0 z-[120] bg-black/40 flex items-center justify-center px-4">
-          <div className="w-full max-w-lg rounded-xl bg-white p-5 shadow-xl">
-            <h3 className="text-lg font-semibold text-zinc-900 mb-2">환불 신청 작성</h3>
-            <p className="text-sm text-zinc-600 mb-4 leading-relaxed">
-              {refundGuideMessage || '환불 신청 정보를 입력해 주세요.'}
-            </p>
-
-            <div className="space-y-3">
-              <p className="text-xs text-zinc-500">환불할 결제</p>
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/40 p-4">
+          <div className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-lg border border-zinc-200 bg-white shadow-lg">
+            <div className="flex shrink-0 items-start justify-between gap-3 border-b border-zinc-200 px-4 py-3">
+              <div>
+                <h3 className="text-base font-semibold text-zinc-900">환불 신청하기</h3>
+                <p className="mt-0.5 text-xs text-zinc-500">환불을 신청할 결제 내역을 확인해 주세요.</p>
+              </div>
+              <button type="button" aria-label="닫기" onClick={() => setShowRefundModal(false)} className="px-1 text-lg leading-none text-zinc-500">×</button>
+            </div>
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
               {refundListStatus === 'loading' ? (
                 <p className="rounded border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-600">결제 내역을 불러오는 중입니다.</p>
               ) : null}
@@ -1630,82 +1648,54 @@ export default function MyPage() {
                 </div>
               ) : null}
               {refundListStatus === 'ready' && refundState.payments.length === 0 ? (
-                <p className="rounded border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-600">환불 가능한 결제가 없습니다.</p>
+                <p className="rounded border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-600">환불 신청할 수 있는 결제가 없습니다.</p>
               ) : null}
               {refundListStatus === 'ready' ? refundState.payments.map((row) => {
                 const selected = selectedRefundPayment?.id === row.id;
                 const paidLabel = new Date(row.paidAt).toLocaleDateString('ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit' }).replace(/\. /g, '.').replace(/\.$/, '');
                 return (
-                  <label
-                    key={row.id}
-                    className={`block border px-3 py-2 text-sm ${row.selectable ? 'cursor-pointer' : 'cursor-not-allowed bg-zinc-50 text-zinc-400'} ${selected ? 'border-blue-600' : 'border-zinc-300'}`}
-                  >
+                  <label key={row.id} className={`block cursor-pointer border px-3 py-2 text-sm ${selected ? 'border-blue-600' : 'border-zinc-300'}`}>
                     <span className="flex items-center justify-between gap-3">
                       <span className="flex items-center gap-2 font-medium text-zinc-900">
-                        <input
-                          type="radio"
-                          name="refund-payment"
-                          checked={selected}
-                          disabled={!row.selectable}
-                          onChange={() => setRefundPaymentId(row.id)}
-                        />
+                        <input type="radio" name="refund-payment" checked={selected} onChange={() => setRefundPaymentId(row.id)} />
                         {row.planLabel || row.plan}
                       </span>
                       <span className="font-semibold text-zinc-900">{row.amount.toLocaleString()}원</span>
                     </span>
-                    <span className="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 text-xs text-zinc-600">
-                      <span>결제일 {paidLabel}</span>
-                      <span>결제 수단 {row.providerLabel || row.provider}</span>
-                      <span>최초 결제금액 {row.amount.toLocaleString()}원</span>
-                      <span>기존 환불금액 {(row.refundedAmount ?? 0).toLocaleString()}원</span>
-                      <span className="font-medium text-zinc-900">환불 가능 잔액 {row.remainingAmount.toLocaleString()}원</span>
+                    <span className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs text-zinc-600">
+                      <span>결제일</span><span className="text-right text-zinc-900">{paidLabel}</span>
+                      <span>결제 수단</span><span className="text-right text-zinc-900">{row.providerLabel || row.provider}</span>
+                      <span>최초 결제금액</span><span className="text-right text-zinc-900">{row.amount.toLocaleString()}원</span>
+                      <span>기존 환불금액</span><span className="text-right text-zinc-900">{(row.refundedAmount ?? 0).toLocaleString()}원</span>
+                      <span className="font-medium text-zinc-900">최대 취소 가능 금액</span>
+                      <span className="text-right font-semibold text-zinc-900">{row.remainingAmount.toLocaleString()}원</span>
                     </span>
-                    {row.blockedReason ? <span className="mt-1 block text-xs text-rose-600">{row.blockedReason}</span> : null}
                   </label>
                 );
               }) : null}
               <label className="block text-xs text-zinc-500">
                 환불 신청 사유
-                <textarea
-                  value={refundReason}
-                  onChange={(event) => setRefundReason(event.target.value)}
-                  placeholder="환불을 신청하는 이유를 입력해 주세요."
-                  className="mt-1 w-full rounded border border-zinc-300 px-2 py-1.5 text-sm text-zinc-900"
-                  rows={3}
-                />
+                <textarea value={refundReason} onChange={(event) => setRefundReason(event.target.value)} placeholder="환불을 신청하는 이유를 입력해 주세요." className="mt-1 w-full rounded border border-zinc-300 px-2 py-1.5 text-sm text-zinc-900" rows={3} />
               </label>
-              <p className="text-xs leading-relaxed text-zinc-500">
-                환불 가능 잔액은 카드 취소가 가능한 최대 금액입니다. 전액·부분 환불의 확정 금액은 관리자 검토 후 결정됩니다. 신청 중에는 다음 정기결제가 보류됩니다.
-              </p>
+              <p className="text-xs leading-relaxed text-zinc-500">환불 금액은 관리자 검토 후 결정됩니다. 환불 검토 중에는 잔여 사용량과 다음 정기결제가 보류됩니다.</p>
               {selectedRefundIsToss ? (
-                <div className="rounded border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-700">
-                  <p className="font-medium text-zinc-900">기존 결제카드 승인 취소</p>
-                  <p className="mt-1 text-xs leading-relaxed">기존 결제카드 승인 취소 방식으로 환불됩니다. 별도의 계좌정보는 필요하지 않습니다.</p>
-                </div>
+                <p className="text-xs leading-relaxed text-zinc-600">토스페이먼츠 결제는 결제카드 승인 취소로 환불됩니다. 계좌정보는 필요하지 않습니다.</p>
               ) : selectedRefundPayment ? (
-                <>
+                <div className="space-y-2">
                   <input type="text" placeholder="은행명" value={refundBankName} onChange={(e) => setRefundBankName(e.target.value)} className="w-full rounded border border-zinc-300 px-2 py-1.5 text-sm" />
                   <input type="text" placeholder="계좌번호" value={refundAccountNumber} onChange={(e) => setRefundAccountNumber(e.target.value)} className="w-full rounded border border-zinc-300 px-2 py-1.5 text-sm" />
                   <input type="text" placeholder="예금주명" value={refundAccountHolder} onChange={(e) => setRefundAccountHolder(e.target.value)} className="w-full rounded border border-zinc-300 px-2 py-1.5 text-sm" />
                   <input type="email" placeholder="회신 이메일" value={refundReplyEmail} onChange={(e) => setRefundReplyEmail(e.target.value)} className="w-full rounded border border-zinc-300 px-2 py-1.5 text-sm" />
-                </>
+                </div>
               ) : null}
+              <label className="flex items-start gap-2 text-sm text-zinc-700">
+                <input type="checkbox" className="mt-0.5" checked={refundAcknowledged} onChange={(event) => setRefundAcknowledged(event.target.checked)} />
+                환불 신청 안내사항을 확인했습니다.
+              </label>
             </div>
-
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowRefundModal(false)}
-                className="rounded border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-700 hover:bg-zinc-50"
-              >
-                닫기
-              </button>
-              <button
-                type="button"
-                onClick={submitManualRefund}
-                disabled={!canSubmitRefund}
-                className="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-zinc-300"
-              >
+            <div className="flex shrink-0 justify-end gap-2 border-t border-zinc-200 px-4 py-3">
+              <button type="button" onClick={() => setShowRefundModal(false)} className="rounded border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-700">닫기</button>
+              <button type="button" onClick={() => void submitManualRefund()} disabled={!canSubmitRefund} className="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-zinc-300">
                 {isRequestingRefund ? '신청 중...' : '환불 신청하기'}
               </button>
             </div>

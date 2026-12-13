@@ -9,7 +9,7 @@ const { getServerSession, prisma } = vi.hoisted(() => ({
     payment: { findFirst: vi.fn() },
     refundRequest: { findFirst: vi.fn(), findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
     pointHistory: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn() },
-    paymentCancellation: { findFirst: vi.fn() },
+    paymentCancellation: { findFirst: vi.fn(), aggregate: vi.fn() },
     $transaction: vi.fn(),
   },
 }));
@@ -55,6 +55,7 @@ describe('cancel, refund, card, and withdrawal', () => {
     prisma.refundRequest.update.mockImplementation(async ({ data }) => ({ id: 'refund-1', ...data }));
     prisma.pointHistory.create.mockResolvedValue({ id: 'point-1' });
     prisma.subscription.updateMany.mockResolvedValue({ count: 0 });
+    prisma.paymentCancellation.aggregate.mockResolvedValue({ _sum: { cancelAmount: 0 } });
   });
 
   it('schedules monthly and yearly cancellation without changing the paid period', async () => {
@@ -164,6 +165,64 @@ describe('cancel, refund, card, and withdrawal', () => {
       })
     );
     expect(foreign.status).toBe(404);
+  });
+
+  it('rejects only a cs_test_ checkout and keeps an invoice-only Stripe payment', async () => {
+    getServerSession.mockResolvedValue({ user: { email: 'member@example.com' } });
+    prisma.user.findUnique.mockResolvedValue({
+      id: 'user-1',
+      email: 'member@example.com',
+      plan: 'PRO',
+      points: 100000,
+    });
+    prisma.payment.findFirst.mockResolvedValue({
+      id: 'pay-test',
+      createdAt: new Date('2026-05-14T00:00:00Z'),
+      amount: 4000,
+      paymentProvider: 'STRIPE',
+      tossPaymentKey: null,
+      stripeSessionId: 'cs_test_123',
+      stripeInvoiceId: 'in_123',
+      stripeSubscriptionId: 'sub_123',
+    });
+    prisma.refundRequest.findFirst.mockResolvedValue(null);
+    const rejected = await requestRefund(
+      jsonRequest('http://localhost/api/stripe/request-refund', {
+        paymentId: 'pay-test',
+        customerReason: '테스트 세션 환불',
+        bankName: '은행',
+        accountNumber: '1234567890',
+        accountHolder: '회원',
+        replyEmail: 'member@example.com',
+      })
+    );
+    expect(rejected.status).toBe(400);
+    expect((await rejected.json()).error).toContain('Stripe 테스트');
+    expect(prisma.refundRequest.create).not.toHaveBeenCalled();
+
+    prisma.payment.findFirst.mockResolvedValue({
+      id: 'pay-invoice',
+      createdAt: new Date('2026-05-14T00:00:00Z'),
+      amount: 4000,
+      paymentProvider: null,
+      tossPaymentKey: null,
+      stripeSessionId: null,
+      stripeInvoiceId: 'in_123',
+      stripeSubscriptionId: 'sub_123',
+    });
+    prisma.pointHistory.findFirst.mockResolvedValue(null);
+    const kept = await requestRefund(
+      jsonRequest('http://localhost/api/stripe/request-refund', {
+        paymentId: 'pay-invoice',
+        customerReason: '정기결제 환불 검토',
+        bankName: '은행',
+        accountNumber: '1234567890',
+        accountHolder: '회원',
+        replyEmail: 'member@example.com',
+      })
+    );
+    expect(kept.status).toBe(200);
+    expect(prisma.refundRequest.create).toHaveBeenCalled();
   });
 
   it('returns a system error when the refund transaction fails and does not report success', async () => {

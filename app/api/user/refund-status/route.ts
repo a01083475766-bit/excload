@@ -2,7 +2,11 @@ import { NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/auth';
 import { prisma } from '@/app/lib/prisma';
-import { describeRefundPayment, OPEN_REFUND_REQUEST_STATUSES } from '@/app/lib/toss/refund-payment-options';
+import {
+  describeRefundPayment,
+  OPEN_REFUND_REQUEST_STATUSES,
+  sortRefundPaymentsByLatest,
+} from '@/app/lib/toss/refund-payment-options';
 
 export async function GET() {
   try {
@@ -32,8 +36,18 @@ export async function GET() {
       prisma.payment.findMany({
         where: { userId: user.id, amount: { gt: 0 } },
         orderBy: { createdAt: 'desc' },
-        take: 20,
-        select: { id: true, amount: true, plan: true, createdAt: true, paymentProvider: true, tossPaymentKey: true },
+        take: 100,
+        select: {
+          id: true,
+          amount: true,
+          plan: true,
+          createdAt: true,
+          paymentProvider: true,
+          tossPaymentKey: true,
+          stripeSessionId: true,
+          stripeInvoiceId: true,
+          stripeSubscriptionId: true,
+        },
       }),
       prisma.refundRequest.findMany({
         where: { userId: user.id },
@@ -68,16 +82,18 @@ export async function GET() {
             createdAt: pendingRequest.createdAt.toISOString(),
           }
         : null,
-      payments: payments.map((row) => describeRefundPayment({
+      payments: sortRefundPaymentsByLatest(payments.map((row) => describeRefundPayment({
         id: row.id,
         amount: row.amount,
         plan: row.plan,
         paymentProvider: row.paymentProvider,
         hasTossPaymentKey: Boolean(row.tossPaymentKey),
+        stripeSessionId: row.stripeSessionId,
+        hasStripeLedger: Boolean(row.stripeInvoiceId || row.stripeSubscriptionId),
         paidAt: row.createdAt,
         refundedAmount: refundedByPayment.get(row.id) ?? 0,
         hasOpenRequest: openPaymentIds.has(row.id),
-      })),
+      })).filter((row) => row.selectable)),
       requests: requests.map((row) => ({
         id: row.id,
         paymentId: row.paymentId,

@@ -9,6 +9,7 @@ import {
   isPaidDbPlan,
 } from '@/app/lib/subscription/plan-change';
 import { applyGraceExpiryIfNeeded } from '@/app/lib/subscription/payment-failure';
+import { displayedSubscriptionCancel } from '@/app/lib/subscription/displayed-cancel';
 
 export async function GET() {
   try {
@@ -42,6 +43,7 @@ export async function GET() {
         paymentFailureReason: true,
         paymentRetryCount: true,
         gracePeriodUntil: true,
+        tossBillingKey: true,
       },
     });
 
@@ -67,6 +69,7 @@ export async function GET() {
       user.nextBillingDate?.toISOString() ??
       subscription?.currentPeriodEnd?.toISOString() ??
       null;
+    const tossManaged = Boolean(user.tossBillingKey);
 
     return NextResponse.json({
       success: true,
@@ -74,9 +77,13 @@ export async function GET() {
       currentPlanKey: dbPlanToIntervalKey(user.plan),
       subscription: {
         status: subscription?.status ?? null,
-        cancelAtPeriodEnd: subscription?.cancelAtPeriodEnd ?? user.cancelAtPeriodEnd ?? false,
+        cancelAtPeriodEnd: displayedSubscriptionCancel({
+          tossManaged,
+          userCancelAtPeriodEnd: user.cancelAtPeriodEnd,
+          stripeCancelAtPeriodEnd: subscription?.cancelAtPeriodEnd,
+        }),
         currentPeriodEnd,
-        paymentProvider: subscription?.paymentProvider ?? null,
+        paymentProvider: tossManaged ? 'TOSS' : (subscription?.paymentProvider ?? null),
       },
       pendingPlanChange: user.pendingPlan
         ? {
