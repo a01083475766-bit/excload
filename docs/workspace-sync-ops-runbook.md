@@ -18,17 +18,28 @@
 
 ## 2. 환경변수
 
-### 신규(동기화) — 최초 배포 시 off
+### Production 등록 상태 (2026-12-15 운영자 직접 완료 · Redeploy 미실행)
 
-| 변수 | 권장 초기값 |
-| --- | --- |
-| `WORKSPACE_SETTINGS_SYNC_ENABLED` / `NEXT_PUBLIC_…` | `false` |
-| `ORDER_WORKSPACE_SYNC_ENABLED` / `NEXT_PUBLIC_…` | `false` |
-| `ORDER_EXPORT_ENABLED` / `NEXT_PUBLIC_…` | `false` |
-| `EXCLOAD_SYNC_AUDIENCE` | `disabled` |
-| `EXCLOAD_SYNC_PILOT_USER_IDS` / `EXCLOAD_SYNC_PILOT_EMAILS` | 비움 |
-| `EXCLOAD_WORKSPACE_SETTINGS_KEY` | 등록정보용 32바이트 base64 (별도) |
-| `EXCLOAD_ORDER_WORKSPACE_KEY` | 주문·히스토리용 32바이트 base64 (별도) |
+Vercel 프로젝트 **excload** Production에 아래 **9개**가 등록됨. **실제 키 값은 이 문서·채팅·Git에 적지 않는다.**
+
+| 유형 | 변수 | Production 값(의도) | 상태 |
+| --- | --- | --- | --- |
+| Config | `WORKSPACE_SETTINGS_SYNC_ENABLED` | `false` | 등록됨 |
+| Config | `NEXT_PUBLIC_WORKSPACE_SETTINGS_SYNC_ENABLED` | `false` | 등록됨 |
+| Config | `ORDER_WORKSPACE_SYNC_ENABLED` | `false` | 등록됨 |
+| Config | `NEXT_PUBLIC_ORDER_WORKSPACE_SYNC_ENABLED` | `false` | 등록됨 |
+| Config | `ORDER_EXPORT_ENABLED` | `false` | 등록됨 |
+| Config | `NEXT_PUBLIC_ORDER_EXPORT_ENABLED` | `false` | 등록됨 |
+| Config | `EXCLOAD_SYNC_AUDIENCE` | `disabled` | 등록됨 |
+| Secret | `EXCLOAD_WORKSPACE_SETTINGS_KEY` | (운영자 생성·보관) | 등록됨 |
+| Secret | `EXCLOAD_ORDER_WORKSPACE_KEY` | (운영자 생성·보관) | 등록됨 |
+
+- 키는 운영자 PC에서 `crypto.randomBytes(32)` → base64로 **각각** 생성 후 Vercel Secret으로만 저장.
+- `CRON_SECRET`·결제·인증·쇼핑몰 연동 키는 **변경하지 않음**.
+- **저장만으로는 런타임에 반영되지 않음. Redeploy는 아직 하지 않음.** 다음 배포(승인 후) 시 반영.
+- Preview에는 동일 운영 키를 넣지 않는다(분리).
+
+아직 비움(필요 시 이후): `EXCLOAD_SYNC_PILOT_USER_IDS` / `EXCLOAD_SYNC_PILOT_EMAILS`
 
 선택: `ORDER_WORKSPACE_RETENTION_DAYS`, `ORDER_EXPORT_RETENTION_DAYS`, `ORDER_WORKSPACE_MAX_ROWS`, `ORDER_WORKSPACE_MAX_BYTES`, `ORDER_WORKSPACE_PURGE_BATCH`, `ORDER_WORKSPACE_PURGE_DEADLINE_MS`
 
@@ -38,37 +49,46 @@
 
 `CRON_SECRET`은 기존 cron과 신규 `/api/cron/purge-order-workspace`가 동일하게 재사용한다.
 
-환경변수 저장만으로는 배포에 자동 반영되지 않으며 **재배포**가 필요하다.
+## 3. 암호화 키 (생성·Production 등록 완료 · 재생성 금지)
 
-## 3. 암호화 키 (생성·등록은 승인 후)
-
-1. CSPRNG 32바이트 → Base64, **등록정보용·주문용 별도**
-2. Vercel Production만 등록 (Preview 분리)
-3. 비밀번호 관리자 등 별도 백업
+1. ~~CSPRNG 32바이트 → Base64~~ → **완료(운영자)**
+2. Vercel Production만 등록 → **완료**. Preview 분리 유지
+3. 비밀번호 관리자 등 별도 백업 → 운영자 보관
 4. 분실 시 복호화 불가 / 암호문 존재 시 임의 교체 금지
+5. 에이전트·보고서는 키 **조회·다운로드·로컬 env 복사 금지**
 
 ## 4. Vercel Hobby 요금제 (공식 정책 요약)
 
 출처: [Vercel Terms — Hobby Plan](https://vercel.com/legal/terms), [Fair Use Guidelines](https://vercel.com/docs/limits/fair-use-guidelines), [Cron usage & pricing](https://vercel.com/docs/cron-jobs/usage-and-pricing)
 
 - Hobby는 **개인·비상업(non-commercial) 사용**으로 제한된다. 상업적 이용(금전적 이득을 목적으로 하는 배포)은 Pro 이상이 필요할 수 있다.
-- 엑클로드가 유료 구독·결제 서비스를 운영하는 경우, **Hobby 유지가 약관상 적합한지 별도 검토·승인**이 필요하다. 이번 단계에서 요금제를 변경하지 않는다.
+- 엑클로드가 유료 구독·결제 서비스를 운영하는 경우, **Hobby 유지가 약관상 적합한지 별도 검토·승인**이 필요하다. 운영자는 현재 **Vercel Pro 전환을 보류**하였으며, 요금제 적합성은 **운영 공개 전 검토 사항**으로 남긴다. 이번 단계에서 요금제를 변경하지 않는다.
 - Cron: Hobby는 **프로젝트당 cron 가능**, 다만 **하루 1회를 넘는 주기 표현은 배포 실패**. 시각 정밀도는 약 **±59분**일 수 있다.
 - Cron은 Function을 호출하므로 Function 사용량·Fair Use 한도가 적용된다.
 
 긴급 비활성: env를 off/`disabled`로 저장 → **즉시 Production 재배포** → 옛 Production·Preview URL Unassign/롤백.
 
-## 5. 만료 삭제 cron (아직 등록하지 않음)
+## 5. 만료 삭제 cron (아직 `vercel.json`에 등록하지 않음 · 실행 금지)
 
 | 항목 | 값 |
 | --- | --- |
 | 경로 | `/api/cron/purge-order-workspace` |
-| 인증 | Bearer `CRON_SECRET` |
-| 권장 schedule | `0 21 * * *` (기존 18:00 / 19:30 / 20:00과 분리, Hobby 일 1회 충족) |
+| 인증 | Bearer `CRON_SECRET` (기존 재사용 · 변경 금지) |
+| 권장 schedule | `0 21 * * *` (기존과 **시각 충돌 없음**) |
 
-기존 `vercel.json`: toss 갱신 `0 18`, 탈퇴 purge `30 19`, 스냅샷 purge `0 20`.
+기존 `vercel.json` cron (유지):
 
-Hobby에서는 `ORDER_WORKSPACE_PURGE_DEADLINE_MS`를 Function 한도보다 짧게 두는 것을 권장. 로그는 건수·`incomplete`만.
+| schedule | 경로 |
+| --- | --- |
+| `0 18 * * *` | `/api/cron/toss-subscription-renew` |
+| `30 19 * * *` | `/api/cron/purge-withdrawn-accounts` |
+| `0 20 * * *` | `/api/cron/purge-order-sync-snapshots` |
+
+Hobby는 프로젝트당 cron은 가능하나 **하루 1회를 넘는 주기 표현은 배포 실패**. 위는 각각 일 1회·서로 다른 시각.
+
+등록 시점: 스위치 off 배포·기존 서비스 확인 **이후**, 별도 승인 시 `vercel.json`에 한 줄 추가 후 배포. 등록 전·직후 실제 호출로 건수·`incomplete`만 확인(본문·PII 로그 금지).
+
+Hobby에서는 `ORDER_WORKSPACE_PURGE_DEADLINE_MS`를 Function 한도보다 짧게 두는 것을 권장.
 
 ## 6. Supabase Free — 수동 백업·복구 절차 (실행 금지, 계획만)
 
@@ -79,12 +99,11 @@ Hobby에서는 `ORDER_WORKSPACE_PURGE_DEADLINE_MS`를 Function 한도보다 짧�
 
 | 항목 | 상태 |
 | --- | --- |
-| `pg_dump` | PostgreSQL **16.16** (`C:\Program Files\PostgreSQL\16\bin\pg_dump.exe`) — PATH 미등록이므로 전체 경로 사용 |
-| `pg_restore` | 16.16 (동일 bin) |
-| `psql` | 16.16 (동일 bin) |
+| `pg_dump` / `pg_restore` / `psql` | PostgreSQL **17.12** (`C:\Program Files\PostgreSQL\17\bin\`) — 운영 서버 17.6과 호환. (16.16도 남아 있으나 운영 dump에는 17 사용) |
+| 로컬 PG17 서비스 | `postgresql-x64-17` 포트 **5433**, `listen_addresses=127.0.0.1`, `pg_hba`는 루프백만 허용 |
 | Docker | **미설치** → Supabase CLI의 Docker 의존 dump는 사용하지 않음. **네이티브 pg_dump/psql만** 사용 |
-| 서버 PG 버전 확인 | 승인 후 `psql "<CONNECTION>" -c "SHOW server_version;"` (접속 결과는 로그에 버전만, URL·비밀번호 출력 금지) |
-| 호환성 | 클라이언트 메이저 ≥ 서버 메이저 권장. 서버가 15이면 16 클라이언트로 dump 가능. 서버가 17 이상이면 동일·상위 클라이언트 필요 |
+| 서버 PG 버전 | 확인됨: **17.6** (서울 Free). 접속 결과는 로그에 버전만, URL·비밀번호 출력 금지 |
+| 호환성 | 클라이언트 메이저 ≥ 서버 메이저. 운영 dump는 **17.x 클라이언트** 사용 |
 
 ### 6.2 연결 방식
 
@@ -124,8 +143,8 @@ Hobby에서는 `ORDER_WORKSPACE_PURGE_DEADLINE_MS`를 Function 한도보다 짧�
 작업 디렉터리: Git 밖 전용 폴더(아래 6.5). plain SQL은 작업 직후 암호화하고 평문 삭제.
 
 ```text
-set PGDUMP=C:\Program Files\PostgreSQL\16\bin\pg_dump.exe
-set PSQL=C:\Program Files\PostgreSQL\16\bin\psql.exe
+set PGDUMP=C:\Program Files\PostgreSQL\17\bin\pg_dump.exe
+set PSQL=C:\Program Files\PostgreSQL\17\bin\psql.exe
 
 "%PGDUMP%" --dbname="<CONNECTION>" --format=custom --no-owner --no-acl -f excload-prod-YYYYMMDD.custom
 "%PGDUMP%" --dbname="<CONNECTION>" --format=plain --schema-only --no-owner -f excload-prod-YYYYMMDD-schema.sql
@@ -163,25 +182,64 @@ set PSQL=C:\Program Files\PostgreSQL\16\bin\psql.exe
 
 이번 작업에서는 **운영 DB에 접속·dump를 실행하지 않는다**.
 
-## 7. 마이그레이션 순서
+## 7. 마이그레이션 (실행은 별도 승인)
 
-1. `20261214180000_user_workspace_setting`
-2. `20261215100000_user_order_workspace`
-3. `20261215120000_user_order_export`
+### 7.1 적용 순서 (한 번의 `migrate deploy`에 순차 적용)
 
-기존 마이그레이션·결제 테이블 수정 금지. 승인 플래그 사용 후 해제. 적용 후 RLS·앱 역할 GRANT 확인.
+1. `20261214180000_user_workspace_setting` — `UserWorkspaceSetting` 신규 + RLS ENABLE  
+2. `20261215100000_user_order_workspace` — `UserOrderWorkspace` / `UserOrderRequest` / `UserOrderRow` 신규 + RLS  
+3. `20261215120000_user_order_export` — 위 작업공간에 `generation`·`retainedCursor` 컬럼 추가 + `UserOrderDisposition` / `UserOrderExport` / `UserOrderExportItem` 신규 + RLS  
 
-## 8. 최초 비활성 배포 → pilot
+- **기존 결제·포인트·회원 테이블 DDL 변경 없음.** User에 대한 FK만 추가(ON DELETE CASCADE).  
+- 기존 마이그레이션 파일은 수정하지 않음(동기화 3종은 `ee00deb`에만 추가됨).  
+- RLS: 신규 테이블 전부 `ENABLE ROW LEVEL SECURITY`. CREATE POLICY는 없음 → Data API 역할은 기본 거부. 앱은 **postgres 역할로 RLS 우회**하는 기존 패턴.  
+- 별도 GRANT가 마이그레이션 SQL에 없으면, 적용 후 앱 역할로 신규 테이블 접근이 기존 패턴과 같은지 스모크(읽기 실패/성공만).
 
-1. 방침·약관 승인 및 페이지 반영 승인
-2. 문서 인코딩·AI 로그 수정분 커밋·push 승인
-3. Hobby 상업 이용 적합성 검토(필요 시 Pro)
-4. 수동 백업·격리 복구 검증
-5. 운영 키 준비
-6. 마이그레이션·권한
-7. 스위치·audience off 배포·기존 서비스 확인
-8. purge cron 등록(승인 후)·건수 확인
-9. pilot ID → audience=pilot + 스위치 on → 재배포
+### 7.2 직전 최신 백업
+
+1. 20차 백업(`D:\Excload-Backups\prod\20261215-202113\`) 이후 운영 변동이 있으면 **새 스탬프**로 재 dump·암호화  
+2. 기존 암호본은 삭제하지 않음  
+3. 격리 복구 스모크(건수만) 후 복구 DB 삭제  
+4. 통과 후에만 마이그레이션 승인
+
+### 7.3 main 반영 · Vercel 빌드 · migrate 플래그
+
+- Build: `npm run build:vercel` → `prisma generate` → `scripts/migrate-if-approved.mjs` → `next build`  
+- `PRISMA_MIGRATE_DEPLOY`가 `yes`가 아니면 **migrate 생략** 후 빌드만 진행  
+- DATABASE_URL/DIRECT_URL에 운영 project ref가 있으면 `CONFIRM_PRODUCTION_MIGRATE=yes`가 **추가**로 있어야 함. 없으면 빌드 실패(안전 장치)
+
+**권장 순서 (승인 후)**
+
+1. 방침·약관·코드 push/main 반영 승인  
+2. **마이그레이션 플래그 없이** 먼저 Production Redeploy(이미 등록된 스위치 off·키 반영, migrate skip) → 기존 서비스 확인  
+   - 또는: 최신 백업 직후, 플래그를 켠 **한 번의** 배포로 migrate+빌드  
+3. 마이그레이션을 배포에 포함할 때: Production에만 잠시  
+   - `PRISMA_MIGRATE_DEPLOY=yes`  
+   - `CONFIRM_PRODUCTION_MIGRATE=yes`  
+4. Redeploy 성공·`_prisma_migrations`에 3종 기록 확인(건수·name만)  
+5. **즉시** 위 두 플래그를 Production에서 **삭제** (남기면 이후 자동 배포마다 migrate 재시도)  
+6. 스위치·audience는 `false` / `disabled` 유지
+
+### 7.4 중간 실패 시 중단·복구
+
+1. 빌드/ migrate 로그에서 실패한 migration name 확인(URL·비밀번호 출력 금지)  
+2. **추가 DDL·데이터 수정으로 “고치려” 하지 않음** — 중단  
+3. 운영 서비스: 스위치 off이므로 동기화 API는 비활성. 기존 결제·회원 경로 우선 확인  
+4. 백업 암호본으로 **격리 DB**에서만 원인 재현(운영에 복원하지 않음)  
+5. 부분 적용된 경우 Prisma 이력과 실제 테이블 존재 여부를 DBA/승인 하에 점검. 임의 `migrate resolve`·수동 DROP 금지  
+6. 수정 마이그레이션이 필요하면 **새 migration**으로만(기존 파일 amend 금지) · 재승인
+
+## 8. 최초 비활성 배포 → pilot (남은 순서)
+
+1. 방침·약관 문구 **공개 승인**(AI 국외이전·위탁 상세는 별도 대기)  
+2. 정책·런북 로컬 커밋 **push / main 반영** 승인  
+3. Hobby 상업 이용 적합성 **재검토**(Pro는 운영자 보류 유지 — 해결됨으로 표시 금지)  
+4. 마이그레이션 직전 **최신** 수동 백업·격리 검증  
+5. ~~운영 키 준비~~ → **Production 등록 완료**(Redeploy 대기)  
+6. 마이그레이션 플래그 배포 → 확인 → **플래그 제거**  
+7. 스위치·audience off 상태 재확인 · 기존 서비스 확인  
+8. purge cron `vercel.json` 등록(승인 후)·건수 확인  
+9. pilot ID → audience=pilot + 스위치 on → 재배포  
 10. 폰·PC 검증 / `all`은 별도 승인
 
 ## 9. 회원 탈퇴와 로컬 정리
