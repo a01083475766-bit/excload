@@ -1,4 +1,8 @@
 -- 계정별 등록정보 동기화. 주문 행은 이 테이블에 넣지 않는다.
+-- PostgreSQL: Prisma Migrate는 기본적으로 트랜잭션으로 감싸지 않음 → 명시적 BEGIN/COMMIT.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+
 CREATE TABLE "UserWorkspaceSetting" (
     "id" TEXT NOT NULL,
     "userId" TEXT NOT NULL,
@@ -23,3 +27,5 @@ ALTER TABLE "UserWorkspaceSetting" ADD CONSTRAINT "UserWorkspaceSetting_userId_f
 
 -- 앱은 postgres 역할로 접속해 RLS를 우회한다. Data API 역할은 정책이 없으면 거부된다.
 ALTER TABLE "UserWorkspaceSetting" ENABLE ROW LEVEL SECURITY;
+
+COMMIT;

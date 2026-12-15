@@ -1,4 +1,7 @@
 -- 공통 다운로드와 개인정보 없는 처리 기록. 기존 주문 작업공간 마이그레이션은 수정하지 않는다.
+-- PostgreSQL: Prisma Migrate는 기본적으로 트랜잭션으로 감싸지 않음 → 명시적 BEGIN/COMMIT.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE "UserOrderWorkspace" ADD COLUMN "generation" INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE "UserOrderWorkspace" ADD COLUMN "retainedCursor" INTEGER NOT NULL DEFAULT 0;
@@ -59,3 +62,5 @@ ALTER TABLE "UserOrderExportItem" ADD CONSTRAINT "UserOrderExportItem_exportId_f
 ALTER TABLE "UserOrderDisposition" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "UserOrderExport" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "UserOrderExportItem" ENABLE ROW LEVEL SECURITY;
+
+COMMIT;

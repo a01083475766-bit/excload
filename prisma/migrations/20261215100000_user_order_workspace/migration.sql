@@ -1,4 +1,8 @@
 -- 계정별 공통 주문 작업공간. 등록정보 테이블과 분리하고 주문 행은 암호화한다.
+-- PostgreSQL: Prisma Migrate는 기본적으로 트랜잭션으로 감싸지 않음 → 명시적 BEGIN/COMMIT.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+
 CREATE TABLE "UserOrderWorkspace" (
     "id" TEXT NOT NULL,
     "userId" TEXT NOT NULL,
@@ -62,3 +66,5 @@ ALTER TABLE "UserOrderRow" ADD CONSTRAINT "UserOrderRow_workspaceId_fkey" FOREIG
 ALTER TABLE "UserOrderWorkspace" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "UserOrderRequest" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "UserOrderRow" ENABLE ROW LEVEL SECURITY;
+
+COMMIT;
