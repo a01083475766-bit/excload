@@ -13,6 +13,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, useMemo, useCallback, type UIEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
+import { clearFormatTombstone, isDisplayOnlyFormatId, rememberFormatTombstone } from '@/app/lib/workspace-settings/format-catalog';
+import { useWorkspaceSettingsReady } from '@/app/lib/workspace-settings/use-workspace-settings-ready';
+import { WORKSPACE_SETTINGS_APPLIED_EVENT } from '@/app/lib/workspace-settings/sync-client';
 import { Truck, Search, ArrowDown, X, Check, Upload, Loader2, Maximize2, Minimize2, RotateCcw, Trash2, Coins } from 'lucide-react';
 import { ExcloudConfirmDialog } from '@/app/components/ExcloudConfirmDialog';
 import {
@@ -92,6 +95,8 @@ import { useClearPreviewOnBridgeChange } from '@/app/hooks/useClearPreviewOnBrid
 import {
   clearAllPreviewWorkspacesForScope,
   clearPreviewWorkspace,
+  hasPersistableWorkspaceInput,
+  loadPreviewWorkspace,
   migratePreviewWorkspaceGuestToUser,
   type WorkspaceFileMetaSnapshot,
 } from '@/app/lib/preview-workspace-session';
@@ -423,6 +428,7 @@ const saveRecentExcelFormat = (
       ...(displayName?.trim() ? { displayName: displayName.trim() } : {}),
       ...(protectedFromDeletion ? { protectedFromDeletion: true } : {}),
     };
+    clearFormatTombstone(INVOICE_FILE_CONVERT_KEYS.recentFormats, userId, newFormat.id);
 
     const updatedFormats = [newFormat, ...formats];
     writeLocalStorageForUser(INVOICE_FILE_CONVERT_KEYS.recentFormats, userId, JSON.stringify(updatedFormats));
@@ -454,6 +460,7 @@ export default function InvoiceFileConvertPage() {
     [templateStorageUserId, storageUserId],
   );
   const authAssetsReady = useAuthAssetsReady();
+  const workspaceSettingsReady = useWorkspaceSettingsReady(storageUserId);
   const [workspaceStorageHydrated, setWorkspaceStorageHydrated] = useState(false);
   const [isPreviewSessionRestoring, setIsPreviewSessionRestoring] = useState(true);
   const previewSessionEnabled =
@@ -885,7 +892,7 @@ export default function InvoiceFileConvertPage() {
       prevAccountBoundaryRef.current = '__invoice_trial__';
       return;
     }
-    if (!authAssetsReady) {
+    if (!authAssetsReady || !workspaceSettingsReady) {
       setWorkspaceStorageHydrated(false);
       invoiceCourierHydratedRef.current = false;
       return;
@@ -988,7 +995,43 @@ export default function InvoiceFileConvertPage() {
     }
     invoiceCourierHydratedRef.current = true;
     setWorkspaceStorageHydrated(true);
-  }, [authAssetsReady, storageUserId, templateScopeUserIds, trialMode]);
+  }, [authAssetsReady, workspaceSettingsReady, storageUserId, templateScopeUserIds, trialMode]);
+
+  useEffect(() => {
+    if (!workspaceSettingsReady || trialMode) return;
+    const onApplied = (event: Event) => {
+      const keys = (event as CustomEvent<{ keys?: string[] }>).detail?.keys ?? [];
+      if (keys.includes(INVOICE_FILE_CONVERT_KEYS.recentFormats)) {
+        setRecentExcelFormats(loadRecentExcelFormats(storageUserId));
+      }
+      const snap = loadPreviewWorkspace('invoice-file-convert', storageUserId);
+      const previewActive = Boolean(
+        snap && (snap.previewRows.length > 0 || hasPersistableWorkspaceInput(snap.input)),
+      );
+      if (previewActive) return;
+      if (keys.includes(INVOICE_FILE_CONVERT_KEYS.template)) {
+        setCourierUploadTemplate(loadCourierUploadTemplate(storageUserId));
+      }
+      if (keys.includes(INVOICE_FILE_CONVERT_KEYS.fixedHeaders)) {
+        try {
+          const raw = readLocalStorageWithLegacyMigrate(INVOICE_FILE_CONVERT_KEYS.fixedHeaders, storageUserId);
+          setFixedHeaderValues(raw ? JSON.parse(raw) : {});
+        } catch {
+          setFixedHeaderValues({});
+        }
+      }
+      if (keys.includes(INVOICE_FILE_CONVERT_KEYS.bridge)) {
+        try {
+          const saved = readLocalStorageWithLegacyMigrate(INVOICE_FILE_CONVERT_KEYS.bridge, storageUserId);
+          setTemplateBridgeFile(saved ? JSON.parse(saved) : null);
+        } catch {
+          setTemplateBridgeFile(null);
+        }
+      }
+    };
+    window.addEventListener(WORKSPACE_SETTINGS_APPLIED_EVENT, onApplied);
+    return () => window.removeEventListener(WORKSPACE_SETTINGS_APPLIED_EVENT, onApplied);
+  }, [workspaceSettingsReady, trialMode, storageUserId]);
 
   const activeTemplateHeaderNames = useMemo(() => {
     if (!isValidCourierTemplate(courierUploadTemplate) || !courierUploadTemplate) {
@@ -1038,11 +1081,6 @@ export default function InvoiceFileConvertPage() {
             seed.recentFormat,
             ...formats.filter((format) => format.id !== DEFAULT_SMARTSTORE_INVOICE_FORMAT_ID),
           ];
-          writeLocalStorageForUser(
-            INVOICE_FILE_CONVERT_KEYS.recentFormats,
-            storageUserId,
-            JSON.stringify(updatedFormats),
-          );
           setRecentExcelFormats(updatedFormats);
         }
       }
@@ -1074,11 +1112,6 @@ export default function InvoiceFileConvertPage() {
         (format) => format.id !== DEFAULT_SMARTSTORE_INVOICE_FORMAT_ID,
       ),
     ];
-    writeLocalStorageForUser(
-      INVOICE_FILE_CONVERT_KEYS.recentFormats,
-      storageUserId,
-      JSON.stringify(updatedFormats),
-    );
 
     let nextFixed: Record<string, string> = {};
     try {
@@ -1691,6 +1724,9 @@ export default function InvoiceFileConvertPage() {
         }
       }
       
+      if (!isDisplayOnlyFormatId(formatId)) {
+        rememberFormatTombstone(INVOICE_FILE_CONVERT_KEYS.recentFormats, storageUserId, formatId);
+      }
       const updatedFormats = formats.filter((format) => format.id !== formatId);
       writeLocalStorageForUser(
         INVOICE_FILE_CONVERT_KEYS.recentFormats,

@@ -239,6 +239,11 @@ export default function MyPage() {
 
       if (user?.userId) {
         removeLocalStorageForUser(FAVORITE_MALLS_KEY, user.userId);
+        try {
+          localStorage.removeItem(`history-sessions:${user.userId}`);
+        } catch {
+          // 이 브라우저의 해당 계정 히스토리만 지우지 못한 경우에도 탈퇴 자체는 유지한다.
+        }
       }
       clearAllPreviewWorkspacesInTab();
       setShowWithdrawModal(false);

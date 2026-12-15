@@ -1,3 +1,5 @@
+import { notifyWorkspaceSettingWrite } from '@/app/lib/workspace-settings/write-bridge';
+
 /**
  * 로그인 시 localStorage 키를 계정별로 분리합니다.
  * - userId 있음: `${baseKey}:${userId}`
@@ -100,6 +102,7 @@ export function writeLocalStorageForUser(
   if (typeof window === 'undefined') return;
   try {
     localStorage.setItem(storageKeyForUser(baseKey, userId), value);
+    notifyWorkspaceSettingWrite(baseKey, normalizeUserId(userId), 'set');
   } catch (e) {
     console.error('[scoped-local-storage] setItem failed:', baseKey, e);
   }
@@ -109,6 +112,7 @@ export function removeLocalStorageForUser(baseKey: string, userId: string | null
   if (typeof window === 'undefined') return;
   try {
     localStorage.removeItem(storageKeyForUser(baseKey, userId));
+    notifyWorkspaceSettingWrite(baseKey, normalizeUserId(userId), 'delete');
   } catch {
     /* ignore */
   }

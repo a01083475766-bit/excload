@@ -15,6 +15,8 @@ import GlobalDragDropBlocker from "./components/GlobalDragDropBlocker";
 import GlobalPopupManager from "./components/GlobalPopupManager";
 import ClientConsoleSilencer from "./components/ClientConsoleSilencer";
 import SiteFooter from "./components/SiteFooter";
+import WorkspaceSettingsSyncBar from "./components/WorkspaceSettingsSyncBar";
+import { SyncCapabilityProvider } from "./components/SyncCapabilityProvider";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -60,12 +62,15 @@ export default function RootLayout({
         <ClientConsoleSilencer />
         <div className="flex flex-1 flex-col">
           <AuthProviders>
-            <StoreInitializer />
-            <GlobalDragDropBlocker />
-            <MainNav />
-            <div className="flex-1 pt-[44px] pb-16 sm:pt-[35px] sm:pb-20">
-              {children}
-            </div>
+            <SyncCapabilityProvider>
+              <StoreInitializer />
+              <GlobalDragDropBlocker />
+              <MainNav />
+              <div className="flex-1 pt-[44px] pb-16 sm:pt-[35px] sm:pb-20">
+                <WorkspaceSettingsSyncBar />
+                {children}
+              </div>
+            </SyncCapabilityProvider>
           </AuthProviders>
         </div>
         <SiteFooter />

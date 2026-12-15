@@ -16,6 +16,8 @@ export type OrderPipelineFetchInit = {
   trialHeader?: boolean;
   /** 대용량 청크 순차 호출 시 진행률(완료 청크 수 / 전체 청크 수) */
   onChunkProgress?: (completed: number, total: number) => void;
+  /** 사용자 열을 파일별로 구분하는 짧은 이름. 원본 파일 본문은 포함하지 않습니다. */
+  sourceLabel?: string;
 };
 
 export type OrderPipelineStage2FetchResult = {
@@ -82,7 +84,10 @@ export async function fetchOrderPipelineStage2(
   );
 
   if (!Array.isArray(rows) || rows.length <= ORDER_PIPELINE_ROW_CHUNK_SIZE) {
-    const json = await postOrderPipeline({ ...cleanInputFile, fileSessionId }, init);
+    const json = await postOrderPipeline(
+      { ...cleanInputFile, fileSessionId, sourceLabel: init?.sourceLabel },
+      init,
+    );
     init?.onChunkProgress?.(1, totalChunks);
     return {
       orderStandardFile: stripStage2Extension(json),
@@ -92,6 +97,7 @@ export async function fetchOrderPipelineStage2(
 
   const { headers, sourceType } = cleanInputFile;
   const mergedRows: OrderStandardFile['rows'] = [];
+  const mergedCustomColumns: NonNullable<OrderStandardFile['customColumns']> = [];
   let unknownHeaders: string[] = [];
   let baseHeaders: OrderStandardFile['baseHeaders'] | null = null;
   let reuse: MappingResult | undefined;
@@ -104,6 +110,7 @@ export async function fetchOrderPipelineStage2(
       rows: chunkRows,
       sourceType,
       fileSessionId,
+      sourceLabel: init?.sourceLabel,
     };
     if (reuse) {
       body.reuseHeaderMapping = reuse;
@@ -122,6 +129,11 @@ export async function fetchOrderPipelineStage2(
     }
 
     mergedRows.push(...(json.rows ?? []));
+    if (Array.isArray(json.customColumns)) {
+      mergedCustomColumns.push(...json.customColumns);
+    } else {
+      mergedCustomColumns.push(...(json.rows ?? []).map(() => []));
+    }
     const completed = Math.floor(offset / ORDER_PIPELINE_ROW_CHUNK_SIZE) + 1;
     init?.onChunkProgress?.(completed, totalChunks);
   }
@@ -131,6 +143,7 @@ export async function fetchOrderPipelineStage2(
       baseHeaders: baseHeaders!,
       rows: mergedRows,
       unknownHeaders,
+      customColumns: mergedCustomColumns,
     },
     headerMapping,
   };

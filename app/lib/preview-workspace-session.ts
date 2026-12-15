@@ -29,6 +29,12 @@ export type WorkspaceInputSnapshot = {
   courierInvoiceFileMeta?: WorkspaceFileMetaSnapshot | null;
 };
 
+export type PreviewCustomColumnCell = {
+  sourceKey: string;
+  header: string;
+  value: string;
+};
+
 export type PreviewWorkspaceSnapshot = {
   v: 1 | 2;
   savedAt: string;
@@ -43,6 +49,27 @@ export type PreviewWorkspaceSnapshot = {
   courierHeaders: string[];
   sortConfig: { header: string; direction: 'asc' | 'desc' } | null;
   input?: WorkspaceInputSnapshot;
+  /** 미리보기 rowId별 표준 주문 행. 새로고침 후 양식 재변환에 사용합니다. */
+  orderStandardRowsByRowId?: Record<string, Record<string, string>>;
+  customColumnsByRowId?: Record<string, PreviewCustomColumnCell[]>;
+  /** 양식 id별 출력 수정값. 주문 자체 수정은 표준 행에 있습니다. */
+  outputOverridesByTemplateId?: Record<string, Record<string, Record<string, string>>>;
+  activeTemplateId?: string | null;
+  orderSync?: {
+    linkedRowIds: string[];
+    revisions: Record<string, number>;
+    outbox: {
+      requestId: string;
+      operation: 'append' | 'patch' | 'delete';
+      rows: {
+        rowId: string;
+        expectedRevision?: number;
+        standardRow?: Record<string, string>;
+        customColumns?: PreviewCustomColumnCell[];
+      }[];
+    }[];
+    initialized: boolean;
+  };
 };
 
 const BASE = 'excloud_preview_workspace';
@@ -80,17 +107,107 @@ function storageKey(page: PreviewWorkspacePageKey, userId: string | null): strin
   return `${BASE}:${page}:${scope}`;
 }
 
+function normalizeStringMap(value: unknown): Record<string, string> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const out: Record<string, string> = {};
+  for (const [key, cell] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof cell === 'string') out[key] = cell;
+  }
+  return out;
+}
+
+function normalizeRowMap(value: unknown): Record<string, Record<string, string>> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const out: Record<string, Record<string, string>> = {};
+  for (const [rowId, row] of Object.entries(value as Record<string, unknown>)) {
+    const cells = normalizeStringMap(row);
+    if (cells) out[rowId] = cells;
+  }
+  return out;
+}
+
+function normalizeCustomColumns(
+  value: unknown,
+): Record<string, PreviewCustomColumnCell[]> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const out: Record<string, PreviewCustomColumnCell[]> = {};
+  for (const [rowId, cells] of Object.entries(value as Record<string, unknown>)) {
+    if (!Array.isArray(cells)) continue;
+    const next: PreviewCustomColumnCell[] = [];
+    for (const cell of cells) {
+      if (!cell || typeof cell !== 'object') continue;
+      const item = cell as Partial<PreviewCustomColumnCell>;
+      if (
+        typeof item.sourceKey !== 'string' ||
+        typeof item.header !== 'string' ||
+        typeof item.value !== 'string'
+      ) {
+        continue;
+      }
+      next.push({ sourceKey: item.sourceKey, header: item.header, value: item.value });
+    }
+    out[rowId] = next;
+  }
+  return out;
+}
+
+function normalizeOutputOverrideBuckets(
+  value: unknown,
+): Record<string, Record<string, Record<string, string>>> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const out: Record<string, Record<string, Record<string, string>>> = {};
+  for (const [templateId, rows] of Object.entries(value as Record<string, unknown>)) {
+    const normalized = normalizeRowMap(rows);
+    if (normalized) out[templateId] = normalized;
+  }
+  return out;
+}
+
+function normalizeOrderSync(value: PreviewWorkspaceSnapshot['orderSync']): PreviewWorkspaceSnapshot['orderSync'] {
+  if (!value || typeof value !== 'object') return undefined;
+  const numeric: Record<string, number> = {};
+  if (value.revisions && typeof value.revisions === 'object') {
+    for (const [rowId, cell] of Object.entries(value.revisions)) {
+      if (typeof cell === 'number' && Number.isInteger(cell)) numeric[rowId] = cell;
+    }
+  }
+  const outbox = Array.isArray(value.outbox)
+    ? value.outbox.filter((item) => item && typeof item.requestId === 'string' && Array.isArray(item.rows))
+    : [];
+  return {
+    linkedRowIds: Array.isArray(value.linkedRowIds)
+      ? value.linkedRowIds.filter((id) => typeof id === 'string')
+      : [],
+    revisions: numeric,
+    outbox,
+    initialized: Boolean(value.initialized),
+  };
+}
+
 function normalizeSnapshot(parsed: unknown): PreviewWorkspaceSnapshot | null {
   if (!parsed || typeof parsed !== 'object') return null;
   const p = parsed as PreviewWorkspaceSnapshot;
   if ((p.v !== 1 && p.v !== 2) || !Array.isArray(p.previewRows)) return null;
   if (p.previewRows.length === 0 && !hasPersistableWorkspaceInput(p.input)) return null;
+  const previewIds = new Set(p.previewRows.map((row) => row.rowId));
+  const keepRow = (rowId: string) => previewIds.size === 0 || previewIds.has(rowId);
+  const standards = normalizeRowMap(p.orderStandardRowsByRowId);
+  const customs = normalizeCustomColumns(p.customColumnsByRowId);
   return {
     ...p,
     v: 2,
     userOverrides: p.userOverrides ?? {},
     courierHeaders: p.courierHeaders ?? [],
     sortConfig: p.sortConfig ?? null,
+    orderStandardRowsByRowId: standards
+      ? Object.fromEntries(Object.entries(standards).filter(([rowId]) => keepRow(rowId)))
+      : undefined,
+    customColumnsByRowId: customs
+      ? Object.fromEntries(Object.entries(customs).filter(([rowId]) => keepRow(rowId)))
+      : undefined,
+    outputOverridesByTemplateId: normalizeOutputOverrideBuckets(p.outputOverridesByTemplateId),
+    activeTemplateId: typeof p.activeTemplateId === 'string' ? p.activeTemplateId : null,
+    orderSync: normalizeOrderSync(p.orderSync),
   };
 }
 
@@ -143,6 +260,11 @@ export function migratePreviewWorkspaceGuestToUser(
       courierHeaders: guestSnap.courierHeaders ?? [],
       sortConfig: guestSnap.sortConfig ?? null,
       input: guestSnap.input,
+      orderStandardRowsByRowId: guestSnap.orderStandardRowsByRowId,
+      customColumnsByRowId: guestSnap.customColumnsByRowId,
+      outputOverridesByTemplateId: guestSnap.outputOverridesByTemplateId,
+      activeTemplateId: guestSnap.activeTemplateId,
+      orderSync: guestSnap.orderSync,
     });
     clearPreviewWorkspace(page, null);
   } catch {

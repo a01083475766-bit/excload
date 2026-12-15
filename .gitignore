@@ -58,3 +58,6 @@ scripts/mobile-*.png
 
 .vercel
 .env*
+
+# 동기화 검증용 로컬 PostgreSQL 클러스터. 운영 데이터 없음. 커밋하지 않음.
+.local/

@@ -11,9 +11,16 @@ import {
   setPreviewWorkspacePersistenceSuppressed,
 } from '@/app/lib/preview-workspace-session';
 import { clearAllWorkspaceFilesInTab } from '@/app/lib/workspace-order-files-idb';
+import {
+  requestWorkspaceSettingsRefresh,
+  resetWorkspaceSettingsHydration,
+  waitForWorkspaceSettingsHydration,
+} from '@/app/lib/workspace-settings/sync-client';
+import { useSyncCapability } from '@/app/components/SyncCapabilityProvider';
 
 export default function StoreInitializer() {
   const { status, data: session } = useSession();
+  const syncCapability = useSyncCapability();
   const setHistoryUserId = useHistoryStore((state) => state.setHistoryUserId);
   const clearSessionsInMemory = useHistoryStore((state) => state.clearSessionsInMemory);
   const syncUploadedFilesMetadataScope = useUploadedFilesStore((state) => state.syncUploadedFilesMetadataScope);
@@ -37,12 +44,16 @@ export default function StoreInitializer() {
   useEffect(() => {
     if (status === 'authenticated' && session?.user?.id) {
       setHistoryUserId(session.user.id);
+      if (syncCapability.ready && syncCapability.workspaceSettings) {
+        void waitForWorkspaceSettingsHydration(session.user.id);
+      }
     }
     if (status === 'unauthenticated') {
       setHistoryUserId(null);
       clearSessionsInMemory();
       clearAllPreviewWorkspacesInTab();
       void clearAllWorkspaceFilesInTab();
+      resetWorkspaceSettingsHydration();
     }
     if (status === 'authenticated') {
       setPreviewWorkspacePersistenceSuppressed(false);
@@ -50,6 +61,8 @@ export default function StoreInitializer() {
   }, [
     status,
     session?.user?.id,
+    syncCapability.ready,
+    syncCapability.workspaceSettings,
     setHistoryUserId,
     clearSessionsInMemory,
   ]);
@@ -101,6 +114,14 @@ export default function StoreInitializer() {
     const currentPathname = pathname;
     
     // /contact로 진입하는 경우 - 진입 직전 값 저장
+    if (
+      prevPathname &&
+      prevPathname !== currentPathname &&
+      status === 'authenticated' &&
+      syncCapability.workspaceSettings
+    ) {
+      requestWorkspaceSettingsRefresh();
+    }
     if (currentPathname === '/contact' && prevPathname !== '/contact') {
       // 현재 값들을 저장 (진입 직전 상태)
       beforeContactEntryRef.current = {
@@ -110,7 +131,7 @@ export default function StoreInitializer() {
     }
     
     prevPathnameRef.current = currentPathname;
-  }, [pathname]);
+  }, [pathname, status, syncCapability.workspaceSettings]);
 
   // /contact 진입 후 값 변경 감지 (uploadedFiles와 currentFilePreviewData 추적)
   useEffect(() => {
@@ -121,15 +142,15 @@ export default function StoreInitializer() {
     }
   }, [pathname, uploadedFiles, currentFilePreviewData]);
 
-  // 새로고침(F5)·탭 종료 시에만 세션·워크스페이스 파일 정리 (SPA 메뉴 이동은 유지)
+  // 원본 첨부 파일은 새로고침·탭 종료 때 지웁니다.
+  // 미리보기 세션은 새로고침 후 주문과 양식 재변환을 위해 남깁니다.
   useEffect(() => {
-    const clearOnUnload = () => {
-      clearAllPreviewWorkspacesInTab();
+    const clearOriginalFiles = () => {
       void clearAllWorkspaceFilesInTab();
     };
-    window.addEventListener('beforeunload', clearOnUnload);
+    window.addEventListener('beforeunload', clearOriginalFiles);
     return () => {
-      window.removeEventListener('beforeunload', clearOnUnload);
+      window.removeEventListener('beforeunload', clearOriginalFiles);
     };
   }, []);
 

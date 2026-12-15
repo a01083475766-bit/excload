@@ -11,6 +11,8 @@ import { useEffect, useLayoutEffect, useRef, useState, useMemo, useCallback, typ
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
+import { useWorkspaceSettingsReady } from '@/app/lib/workspace-settings/use-workspace-settings-ready';
+import { WORKSPACE_SETTINGS_APPLIED_EVENT } from '@/app/lib/workspace-settings/sync-client';
 import { FileSpreadsheet, Truck, Search, ArrowDown, Image, X, Check, Upload, Loader2, Maximize2, Minimize2, RotateCcw, Trash2, Package } from 'lucide-react';
 import { runTemplatePipeline } from '@/app/pipeline/template/template-pipeline';
 import {
@@ -56,6 +58,7 @@ import {
   setDefaultCjAutoSeedOptOutForUserIds,
   setDefaultCjIntroAcknowledged,
 } from '@/app/lib/default-cj-courier-template';
+import { clearFormatTombstone, isDisplayOnlyFormatId, rememberFormatTombstone } from '@/app/lib/workspace-settings/format-catalog';
 import { WorkspaceSettingsCheckingOverlay } from '@/app/components/WorkspaceSettingsCheckingOverlay';
 import { UploadTemplateChangeReuploadModal } from '@/app/components/UploadTemplateChangeReuploadModal';
 import { usePreviewWorkspaceSession } from '@/app/hooks/usePreviewWorkspaceSession';
@@ -63,6 +66,8 @@ import { useClearPreviewOnBridgeChange } from '@/app/hooks/useClearPreviewOnBrid
 import {
   clearAllPreviewWorkspacesForScope,
   clearPreviewWorkspace,
+  hasPersistableWorkspaceInput,
+  loadPreviewWorkspace,
   migratePreviewWorkspaceGuestToUser,
 } from '@/app/lib/preview-workspace-session';
 import {
@@ -133,9 +138,32 @@ import {
   pruneFixedInputToCourierKeys,
 } from '@/app/lib/fixed-header-values';
 import {
+  previewChunkLengthsMatch,
+  registerCustomColumnsForPreviewChunk,
   registerOrderSnapshotsForPreviewChunk,
   pruneOrderSnapshotsForRowIds,
 } from '@/app/lib/order-standard-row-snapshot';
+import {
+  applyOrderFactEdit,
+  mappedBaseHeaderForCourierHeader,
+  outputOverridesWithoutOrderFacts,
+  linkPreviewRowsFromMerge,
+  reconvertStandardPreview,
+  isOrderFactBaseHeader,
+} from '@/app/lib/order-reconvert';
+import { postCourierExport } from '@/app/lib/order-workspace/export-client';
+import type { CourierExportInput } from '@/app/lib/order-workspace/export-service';
+import {
+  courierLinkedLocalDownloadBlock,
+  courierSharedDownloadBlock,
+} from '@/app/lib/order-workspace/policy';
+import {
+  emptyOrderSyncPersist,
+  type OrderSyncPersist,
+} from '@/app/lib/order-workspace/persist';
+import { useOrderWorkspaceSync } from '@/app/hooks/useOrderWorkspaceSync';
+import { useSyncCapability } from '@/app/components/SyncCapabilityProvider';
+import type { CustomColumnCell } from '@/app/pipeline/order/order-pipeline';
 import { reapplyFixedInputToPreviewRows } from '@/app/lib/reapply-fixed-input-preview';
 import {
   buildCourierTemplateFromHeaders,
@@ -294,6 +322,8 @@ type ParsedExcelPreviewChunk = {
   rowIds: string[];
   previewRows: PreviewRowWithId[];
   standardRows: Record<string, string>[];
+  customColumns: CustomColumnCell[][];
+  sourceLinked: boolean;
   courierHeaders: string[];
   unknownHeaders: string[];
   unknownHeaderSamples: UnknownHeaderSamples;
@@ -555,6 +585,7 @@ const saveRecentExcelFormat = (
       ...(displayName?.trim() ? { displayName: displayName.trim() } : {}),
       ...(protectedFromDeletion ? { protectedFromDeletion: true } : {}),
     };
+    clearFormatTombstone(keys.recentFormats, userId, newFormat.id);
 
     const updatedFormats = [newFormat, ...formats];
     writeLocalStorageForUser(keys.recentFormats, userId, JSON.stringify(updatedFormats));
@@ -639,6 +670,19 @@ type OrderConvertClientProps = {
   variant?: OrderConvertVariant;
 };
 
+function previewChunkLinked(chunk: {
+  sourceLinked: boolean;
+  rowIds: readonly string[];
+  standardRows: readonly unknown[];
+  previewRows: readonly unknown[];
+}): boolean {
+  return (
+    chunk.sourceLinked &&
+    previewChunkLengthsMatch(chunk.rowIds, chunk.standardRows) &&
+    chunk.rowIds.length === chunk.previewRows.length
+  );
+}
+
 export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientProps) {
   const isMacroVariant = variant === 'macro';
   const storageKeys: ConvertPageStorageKeys = isMacroVariant
@@ -664,6 +708,10 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
     [templateStorageUserId, storageUserId],
   );
   const authAssetsReady = useAuthAssetsReady();
+  const syncCapability = useSyncCapability();
+  const orderWorkspaceEnabled = syncCapability.ready && syncCapability.orderWorkspace;
+  const orderExportEnabled = syncCapability.ready && syncCapability.orderExport;
+  const workspaceSettingsReady = useWorkspaceSettingsReady(storageUserId);
   const [workspaceStorageHydrated, setWorkspaceStorageHydrated] = useState(false);
   const [isPreviewSessionRestoring, setIsPreviewSessionRestoring] = useState(true);
   const previewSessionEnabled =
@@ -711,10 +759,23 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
   const [fixedHeaderValues, setFixedHeaderValues] = useState<Record<string, string>>({});
   const [currentFilePreviewData, setCurrentFilePreviewData] = useState<any[]>([]);
   const [orderStandardFile, setOrderStandardFile] = useState<any | null>(null);
-  /** 미리보기 rowId → Stage2 표준 행 (고정입력 변경 시 Fill Only 재적용) */
+  /** 미리보기 rowId → Stage2 표준 행 (고정입력 변경 시 Fill Only 재적용, 양식 재변환) */
   const [orderStandardRowsByRowId, setOrderStandardRowsByRowId] = useState<
     Record<string, Record<string, string>>
   >({});
+  const [customColumnsByRowId, setCustomColumnsByRowId] = useState<
+    Record<string, CustomColumnCell[]>
+  >({});
+  const [outputOverridesByTemplateId, setOutputOverridesByTemplateId] = useState<
+    Record<string, Record<string, Record<string, string>>>
+  >({});
+  const [retainedTemplateId, setRetainedTemplateId] = useState<string | null>(null);
+  const [reconvertNotice, setReconvertNotice] = useState<string | null>(null);
+  const [orderSyncPersist, setOrderSyncPersist] = useState<OrderSyncPersist | null>(null);
+  const [orderSyncScope, setOrderSyncScope] = useState<string | null>(null);
+  const reconvertGenerationRef = useRef(0);
+  const pendingExportRef = useRef<CourierExportInput | null>(null);
+  const preserveWorkOnNextBridgeChangeRef = useRef(false);
   const fixedInputAtModalOpenRef = useRef<Record<string, string>>({});
   const [templateBridgeFile, setTemplateBridgeFile] = useState<TemplateBridgeFile | null>(null);
   const [previewRows, setPreviewRows] = useState<PreviewRowWithId[]>([]);
@@ -728,6 +789,8 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
     previewRows: PreviewRowWithId[];
     userOverrides: Record<string, Record<string, string>>;
     dismissedBundleGroupKeys: string[];
+    orderStandardRowsByRowId: Record<string, Record<string, string>>;
+    customColumnsByRowId: Record<string, CustomColumnCell[]>;
   };
   const [bundleApplyUndo, setBundleApplyUndo] = useState<{
     snapshot: BundleShippingUndoSnapshot;
@@ -1068,6 +1131,8 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
           previewRows: clonePreviewRows(previewRows),
           userOverrides: structuredClone(userOverrides),
           dismissedBundleGroupKeys: [...dismissedBundleGroupKeys],
+          orderStandardRowsByRowId: structuredClone(orderStandardRowsByRowId),
+          customColumnsByRowId: structuredClone(customColumnsByRowId),
         },
         summary: payload.summary,
       });
@@ -1077,6 +1142,11 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
       setOrderStandardRowsByRowId((prev) =>
         pruneOrderSnapshotsForRowIds(prev, deletedSet),
       );
+      setCustomColumnsByRowId((prev) => {
+        const next = { ...prev };
+        for (const id of payload.deletedRowIds) delete next[id];
+        return next;
+      });
       setUserOverrides((prev) => {
         const next = { ...prev };
         for (const id of payload.deletedRowIds) {
@@ -1097,7 +1167,7 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
       }
       setBundleShippingButtonAcked(true);
     },
-    [previewRows, userOverrides, dismissedBundleGroupKeys],
+    [previewRows, userOverrides, dismissedBundleGroupKeys, orderStandardRowsByRowId, customColumnsByRowId],
   );
 
   const handleUndoBundleShippingApply = useCallback(() => {
@@ -1105,6 +1175,8 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
     const { snapshot } = bundleApplyUndo;
     setPreviewRows(snapshot.previewRows);
     setUserOverrides(snapshot.userOverrides);
+    setOrderStandardRowsByRowId(snapshot.orderStandardRowsByRowId);
+    setCustomColumnsByRowId(snapshot.customColumnsByRowId);
     setDismissedBundleGroupKeys(snapshot.dismissedBundleGroupKeys);
     setSelectedRows([]);
     setBundleApplyUndo(null);
@@ -1136,6 +1208,10 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
   }, [isPreviewExpanded, displayRows.length, courierHeaders.length]);
 
   const commitCellEdit = useCallback((rowId: string, header: string, value: string) => {
+    const baseHeader = mappedBaseHeaderForCourierHeader(templateBridgeFile, header);
+    if (isOrderFactBaseHeader(baseHeader)) {
+      setOrderStandardRowsByRowId((prev) => applyOrderFactEdit(prev, rowId, baseHeader!, value));
+    }
     setUserOverrides((prev) => {
       const row = previewRowsRef.current.find((r) => r.rowId === rowId);
       const base = String(row?.data[header] ?? '');
@@ -1151,7 +1227,7 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
         },
       };
     });
-  }, []);
+  }, [templateBridgeFile]);
 
   const handlePreviewRowToggleSelect = useCallback((rowId: string, checked: boolean) => {
     setSelectedRows((prev) =>
@@ -1177,7 +1253,7 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
   // NextAuth + /api/user/get 확정 후에만 LS 복원. 실제 계정 경계(A↔B)일 때만 파이프라인(주문·미리보기) 초기화.
   useLayoutEffect(() => {
     if (typeof window === 'undefined') return;
-    if (!authAssetsReady) {
+    if (!authAssetsReady || !workspaceSettingsReady) {
       setWorkspaceStorageHydrated(false);
       courierStorageHydratedRef.current = false;
       return;
@@ -1207,6 +1283,8 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
       isCancelledRef.current = true;
       setPreviewRows([]);
       setOrderStandardRowsByRowId({});
+      setCustomColumnsByRowId({});
+      setOutputOverridesByTemplateId({});
       setCourierHeaders([]);
       setOrderStandardFile(null);
       setTemplateBridgeFile(null);
@@ -1317,7 +1395,43 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
     isCancelledRef.current = false;
     courierStorageHydratedRef.current = true;
     setWorkspaceStorageHydrated(true);
-  }, [authAssetsReady, storageUserId, templateScopeUserIds, isMacroVariant, storageKeys]);
+  }, [authAssetsReady, workspaceSettingsReady, storageUserId, templateScopeUserIds, isMacroVariant, storageKeys]);
+
+  useEffect(() => {
+    if (!workspaceSettingsReady) return;
+    const onApplied = (event: Event) => {
+      const keys = (event as CustomEvent<{ keys?: string[] }>).detail?.keys ?? [];
+      if (keys.includes(storageKeys.recentFormats)) {
+        setRecentExcelFormats(loadRecentExcelFormats(storageUserId, storageKeys));
+      }
+      const snap = loadPreviewWorkspace(workspacePageKey, storageUserId);
+      const previewActive = Boolean(
+        snap && (snap.previewRows.length > 0 || hasPersistableWorkspaceInput(snap.input)),
+      );
+      if (previewActive) return;
+      if (keys.includes(storageKeys.template)) {
+        setCourierUploadTemplate(loadCourierUploadTemplate(storageUserId, storageKeys));
+      }
+      if (keys.includes(storageKeys.fixedHeaders)) {
+        try {
+          const raw = readLocalStorageWithLegacyMigrate(storageKeys.fixedHeaders, storageUserId);
+          setFixedHeaderValues(raw ? JSON.parse(raw) : {});
+        } catch {
+          setFixedHeaderValues({});
+        }
+      }
+      if (keys.includes(storageKeys.bridge)) {
+        try {
+          const saved = readLocalStorageWithLegacyMigrate(storageKeys.bridge, storageUserId);
+          setTemplateBridgeFile(saved ? (JSON.parse(saved) as TemplateBridgeFile) : null);
+        } catch {
+          setTemplateBridgeFile(null);
+        }
+      }
+    };
+    window.addEventListener(WORKSPACE_SETTINGS_APPLIED_EVENT, onApplied);
+    return () => window.removeEventListener(WORKSPACE_SETTINGS_APPLIED_EVENT, onApplied);
+  }, [workspaceSettingsReady, storageUserId, storageKeys, workspacePageKey]);
 
   const activeTemplateHeaderNames = useMemo(() => {
     if (!isValidCourierTemplate(courierUploadTemplate) || !courierUploadTemplate) {
@@ -1378,11 +1492,6 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
             seed.recentFormat,
             ...formats.filter((format) => format.id !== DEFAULT_CJ_FORMAT_ID),
           ];
-          writeLocalStorageForUser(
-            storageKeys.recentFormats,
-            storageUserId,
-            JSON.stringify(updatedFormats),
-          );
           setRecentExcelFormats(updatedFormats);
         }
       }
@@ -1414,11 +1523,6 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
         (format) => format.id !== DEFAULT_CJ_FORMAT_ID,
       ),
     ];
-    writeLocalStorageForUser(
-      storageKeys.recentFormats,
-      storageUserId,
-      JSON.stringify(updatedFormats),
-    );
 
     setCourierUploadTemplate(seed.template);
     setTemplateBridgeFile(seed.bridgeFile);
@@ -1431,10 +1535,18 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
   }, []);
 
   const handleTemplateBridgeChanged = useCallback(() => {
+    if (preserveWorkOnNextBridgeChangeRef.current) {
+      preserveWorkOnNextBridgeChangeRef.current = false;
+      return;
+    }
+    const snap = loadPreviewWorkspace(workspacePageKey, storageUserId);
+    if (snap && snap.previewRows.length > 0) return;
     setPreviewRows([]);
     setOrderStandardRowsByRowId({});
+    setCustomColumnsByRowId({});
+    setOutputOverridesByTemplateId({});
     setCourierHeaders([]);
-  }, []);
+  }, [workspacePageKey, storageUserId]);
 
   const getFallbackCourierHeaders = useCallback((): string[] => {
     if (templateBridgeFile?.courierHeaders?.length) {
@@ -1502,6 +1614,15 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
     setUserOverrides,
     setCourierHeaders,
     setSortConfig,
+    orderStandardRowsByRowId,
+    customColumnsByRowId,
+    outputOverridesByTemplateId,
+    activeTemplateId: retainedTemplateId,
+    setOrderStandardRowsByRowId,
+    setCustomColumnsByRowId,
+    setOutputOverridesByTemplateId,
+    setActiveTemplateId: setRetainedTemplateId,
+    orderSync: orderSyncPersist ?? undefined,
     getFallbackCourierHeaders,
     fallbackCourierHeaders: templateBridgeFile?.courierHeaders ?? [],
     selectedFileName,
@@ -1521,14 +1642,41 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
     setInputSourceType,
     setSessionInputCounts,
     onSessionRestored: (snap) => {
+      setOrderSyncScope(storageUserId);
+      setOrderSyncPersist(snap.orderSync ?? emptyOrderSyncPersist());
       if (snap.previewRows.length > 0) handlePreviewSessionRestored();
     },
     onRestoreSettled: (hadPreview) => {
       setIsPreviewSessionRestoring(false);
       if (!hadPreview) {
+        setOrderSyncScope(storageUserId);
+        setOrderSyncPersist(emptyOrderSyncPersist());
         setFileProcessingStatus('idle');
       }
     },
+  });
+
+  const orderSync = useOrderWorkspaceSync({
+    active:
+      !isMacroVariant &&
+      orderWorkspaceEnabled &&
+      previewSessionEnabled &&
+      !isPreviewSessionRestoring &&
+      orderSyncPersist != null &&
+      orderSyncScope === storageUserId,
+    userId: storageUserId,
+    restored: orderSyncPersist,
+    template: templateBridgeFile,
+    fixedInput: fixedHeaderValues,
+    previewRows,
+    snapshots: orderStandardRowsByRowId,
+    customColumns: customColumnsByRowId,
+    editingRowId: editingCell?.rowId ?? null,
+    setPreviewRows,
+    setSnapshots: setOrderStandardRowsByRowId,
+    setCustomColumns: setCustomColumnsByRowId,
+    setCourierHeaders,
+    onPersist: setOrderSyncPersist,
   });
 
   useClearPreviewOnBridgeChange(templateBridgeFile, handleTemplateBridgeChanged);
@@ -1703,15 +1851,7 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
   };
 
   const handleConfirmCourierTemplateModal = () => {
-    const formatChanged = tempSelectedFormatId !== templateModalBaselineFormatIdRef.current;
-    const shouldNotifyReupload = formatChanged && hadOrderWorkBeforeTemplateModalRef.current;
-
     setIsCourierTemplateModalOpen(false);
-
-    if (shouldNotifyReupload) {
-      clearOrderInputForTemplateChange();
-      setIsTemplateChangeReuploadModalOpen(true);
-    }
   };
 
   const handleTemplateFileClick = () => {
@@ -1885,7 +2025,9 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
     try {
       const formats = loadRecentExcelFormats(storageUserId, storageKeys);
       const updatedFormats = formats.map((format) =>
-        format.id === formatId ? { ...format, displayName: displayName.trim() || undefined } : format,
+        format.id === formatId
+          ? { ...format, displayName: displayName.trim() || undefined, createdAt: new Date().toISOString() }
+          : format,
       );
       writeLocalStorageForUser(storageKeys.recentFormats, storageUserId, JSON.stringify(updatedFormats));
       setRecentExcelFormats(updatedFormats);
@@ -1910,21 +2052,133 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
     saveFormatDisplayName(formatId, editingDisplayName);
   };
 
-  const handleTemplateSelect = (formatId: string) => {
+  const handleTemplateSelect = async (formatId: string) => {
     const selected = recentExcelFormats.find((format) => format.id === formatId);
 
     if (!selected) {
       return;
     }
 
-    if (formatId !== tempSelectedFormatId) {
+    const formatChanged = formatId !== tempSelectedFormatId;
+    const hasPreview = previewRows.length > 0;
+    let reconvertedPreview: PreviewRowWithId[] | null = null;
+
+    if (formatChanged && hasPreview) {
+      const nextBridge = selected.bridgeFile
+        ? (JSON.parse(JSON.stringify(selected.bridgeFile)) as TemplateBridgeFile)
+        : null;
+      if (!nextBridge) {
+        setReconvertNotice('선택한 양식의 연결 정보가 없어 기존 주문과 미리보기를 유지합니다.');
+        return;
+      }
+
+      const generation = reconvertGenerationRef.current + 1;
+      reconvertGenerationRef.current = generation;
+      const rowIds = previewRows.map((row) => row.rowId);
+
+      if (hasDirectHeaderMappings(nextBridge)) {
+        const cleanInput = directMappingSampleCleanInputRef.current;
+        const headerMismatch = cleanInput
+          ? getDirectSourceHeaderMismatch(nextBridge, cleanInput.headers)
+          : ['원본 헤더'];
+        if (
+          !cleanInput ||
+          cleanInput.rows.length !== rowIds.length ||
+          headerMismatch
+        ) {
+          if (generation === reconvertGenerationRef.current) {
+            setReconvertNotice(
+              '이 양식은 원본 파일의 열을 직접 지정하므로, 저장된 주문만으로는 다시 변환할 수 없습니다. 기존 주문과 미리보기는 그대로 둡니다.',
+            );
+          }
+          return;
+        }
+        const directRows = buildDirectPreviewRowsFromCleanInput(
+          {
+            headers: [...cleanInput.headers],
+            rows: cleanInput.rows.map((row) => [...row]),
+            sourceType: 'excel',
+          },
+          nextBridge,
+          fixedHeaderValues,
+        );
+        if (directRows.length !== rowIds.length || generation !== reconvertGenerationRef.current) {
+          if (generation === reconvertGenerationRef.current) {
+            setReconvertNotice(
+              '직접 지정 양식으로 다시 변환할 수 없어 기존 주문과 미리보기를 유지합니다.',
+            );
+          }
+          return;
+        }
+        reconvertedPreview = rowIds.map((rowId, index) => ({
+          rowId,
+          data: directRows[index]!,
+        }));
+        setReconvertNotice(null);
+      } else {
+        const result = await reconvertStandardPreview({
+          template: nextBridge,
+          rowIds,
+          snapshots: orderStandardRowsByRowId,
+          customColumnsByRowId,
+          fixedInput: fixedHeaderValues,
+        });
+        if (generation !== reconvertGenerationRef.current) return;
+        if (!result.ok) {
+          const message =
+            result.reason === 'insufficient'
+              ? '저장된 표준 주문정보가 부족해 자동 재변환을 하지 않았습니다. 기존 주문과 미리보기는 그대로 둡니다.'
+              : '양식 변환에 실패했습니다. 기존 주문과 미리보기는 그대로 둡니다.';
+          setReconvertNotice(message);
+          return;
+        }
+        const currentIds = previewRowsRef.current.map((row) => row.rowId).join('\n');
+        if (currentIds !== rowIds.join('\n')) {
+          setReconvertNotice('주문이 바뀌는 동안 양식 변경이 끝나 기존 미리보기를 유지합니다.');
+          return;
+        }
+        reconvertedPreview = rowIds.map((rowId, index) => ({
+          rowId,
+          data: result.previewRows[index]!,
+        }));
+        const notes: string[] = [];
+        if (result.ambiguousCustomHeaders.length > 0) {
+          notes.push(
+            `같은 이름의 사용자 열이 파일마다 달라 넣지 않았습니다: ${result.ambiguousCustomHeaders.join(', ')}`,
+          );
+        }
+        if (result.unusedCustomHeaders.length > 0) {
+          notes.push(
+            `이 양식에 없는 사용자 열은 작업 데이터에 남겨 두었습니다: ${result.unusedCustomHeaders.join(', ')}`,
+          );
+        }
+        setReconvertNotice(notes.length > 0 ? notes.join(' ') : null);
+      }
+
+      const previousTemplateId = retainedTemplateId ?? tempSelectedFormatId;
+      if (previousTemplateId) {
+        const keptOutput = outputOverridesWithoutOrderFacts(
+          userOverrides,
+          templateBridgeFile,
+          orderStandardRowsByRowId,
+        );
+        setOutputOverridesByTemplateId((prev) => ({
+          ...prev,
+          [previousTemplateId]: keptOutput,
+        }));
+      }
+      setUserOverrides(outputOverridesByTemplateId[formatId] ?? {});
+      setRetainedTemplateId(formatId);
+      setPreviewRows(reconvertedPreview);
+      setCourierHeaders(nextBridge.courierHeaders);
+    } else if (formatChanged) {
       clearOrderInputForTemplateChange();
+      setUploadedFileMeta([]);
+      setRetainedTemplateId(formatId);
     }
 
-    // 1. setSelectedTemplateId 실행 (tempSelectedFormatId로 관리)
     setTempSelectedFormatId(formatId);
 
-    // 2. courierUploadTemplate 설정
     const headers: CourierUploadHeader[] = Array.isArray(selected.columnOrder)
       ? selected.columnOrder.map((name, index) => ({
           name: name || '',
@@ -1944,15 +2198,19 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
     setCourierUploadTemplate(template);
     saveCourierUploadTemplate(template, storageUserId, storageKeys);
 
-    // 템플릿 변경 시 메타 초기화
-    setUploadedFileMeta([]);
+    if (!hasPreview) {
+      setUploadedFileMeta([]);
+    }
 
-    // 3. 선택된 템플릿의 bridgeFile 적용
     if (selected.bridgeFile) {
-      // setTemplateBridgeFile 실행 - 새 객체로 복사하여 전달 (React 객체 동일성 비교 문제 해결)
+      if (
+        reconvertedPreview &&
+        JSON.stringify(templateBridgeFile) !== JSON.stringify(selected.bridgeFile)
+      ) {
+        preserveWorkOnNextBridgeChangeRef.current = true;
+      }
       setTemplateBridgeFile(JSON.parse(JSON.stringify(selected.bridgeFile)));
-      
-      // localStorage(bridge)도 함께 갱신
+
       if (typeof window !== 'undefined') {
         try {
           writeLocalStorageForUser(
@@ -2240,6 +2498,8 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
     resetBundleShippingUi();
     setPreviewRows([]);
     setOrderStandardRowsByRowId({});
+    setCustomColumnsByRowId({});
+    setOutputOverridesByTemplateId({});
     setUserOverrides({});
     setSortConfig(null);
     setUnknownHeadersWarning([]);
@@ -2312,6 +2572,9 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
         }
       }
       
+      if (!isDisplayOnlyFormatId(formatId)) {
+        rememberFormatTombstone(storageKeys.recentFormats, storageUserId, formatId);
+      }
       const updatedFormats = formats.filter((format) => format.id !== formatId);
       writeLocalStorageForUser(storageKeys.recentFormats, storageUserId, JSON.stringify(updatedFormats));
       setRecentExcelFormats(updatedFormats);
@@ -2558,12 +2821,28 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
         }
         setPreviewRows((prev) => [...rowsToAdd, ...prev]);
         setOrderStandardRowsByRowId((prev) =>
-          chunks.reduce(
-            (acc, chunk) =>
-              registerOrderSnapshotsForPreviewChunk(acc, chunk.rowIds, chunk.standardRows),
-            prev,
-          ),
+          chunks.reduce((acc, chunk) => {
+            if (!previewChunkLinked(chunk)) {
+              return acc;
+            }
+            return registerOrderSnapshotsForPreviewChunk(acc, chunk.rowIds, chunk.standardRows);
+          }, prev),
         );
+        setCustomColumnsByRowId((prev) =>
+          chunks.reduce((acc, chunk) => {
+            if (!previewChunkLinked(chunk)) {
+              return acc;
+            }
+            return registerCustomColumnsForPreviewChunk(acc, chunk.rowIds, chunk.customColumns);
+          }, prev),
+        );
+        if (
+          chunks.some((chunk) => chunk.rowIds.length > 0 && !previewChunkLinked(chunk))
+        ) {
+          setReconvertNotice(
+            '일부 파일은 표준 주문 행으로 저장하지 못했습니다. 양식을 바꾸면 기존 미리보기를 유지하고 자동 재변환은 하지 않습니다.',
+          );
+        }
         setNewRows((prev) => {
           const updated = new Set(prev);
           rowIdsToAdd.forEach((id) => updated.add(id));
@@ -3041,11 +3320,8 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
 
         setUnknownHeadersWarning([]);
         setUnknownHeaderSamples({});
-        setOrderStandardFile(null);
         setPreviewRows((prev) => [...previewRowsWithIds, ...prev]);
-        setOrderStandardRowsByRowId((prev) =>
-          registerOrderSnapshotsForPreviewChunk(prev, newRowIds, mergedPreviewRows),
-        );
+        setOrderStandardFile(null);
         setNewRows((prev) => {
           const updated = new Set(prev);
           newRowIds.forEach((id) => updated.add(id));
@@ -3089,6 +3365,7 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
         templateBridgeFile,
         fixedHeaderValues,
         fileSessionId,
+        sourceLabel: `텍스트-${fileSessionId.slice(0, 8)}`,
         onStage2ChunkProgress: (completed, total) => {
           if (total > 1) {
             setStage2ChunkLabel(`서버 변환 ${completed}/${total}`);
@@ -3266,13 +3543,7 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
       setOrderStandardFile(null);
 
       if (appendPreview) {
-        setPreviewRows((prev) => [
-          ...previewRowsWithIds,
-          ...prev,
-        ]);
-        setOrderStandardRowsByRowId((prev) =>
-          registerOrderSnapshotsForPreviewChunk(prev, newRowIds, directPreviewRows),
-        );
+        setPreviewRows((prev) => [...previewRowsWithIds, ...prev]);
         setNewRows((prev) => {
           const updated = new Set(prev);
           newRowIds.forEach((id) => updated.add(id));
@@ -3303,7 +3574,9 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
         file,
         rowIds: newRowIds,
         previewRows: previewRowsWithIds,
-        standardRows: directPreviewRows,
+        standardRows: [],
+        customColumns: [],
+        sourceLinked: false,
         courierHeaders: activeTemplateBridgeFile.courierHeaders,
         unknownHeaders: [],
         unknownHeaderSamples: {},
@@ -3318,6 +3591,7 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
       cleanInputFile,
       newOrderSessionId,
       {
+        sourceLabel: file.name,
         onChunkProgress: (completed, total) => {
           if (total > 1) {
             setStage2ChunkLabel(`서버 변환 ${completed}/${total}`);
@@ -3387,10 +3661,17 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
     
     // Stage3 실행 (handleExcelUpload 내부에서만 실행)
     if (activeTemplateBridgeFile) {
+      const standardRowsForLink = stage2Result.rows ?? [];
+      const sourceIds = standardRowsForLink.map(() => crypto.randomUUID());
       const stage3Result = await runMergePipeline({
         template: activeTemplateBridgeFile,
         orderData: stage2Result, // ❗ 누적 전체 아님, 현재 파일의 stage2Result만 전달
         fixedInput: fixedHeaderValues,
+      });
+      const sourceLinked = linkPreviewRowsFromMerge({
+        standardRowIds: sourceIds,
+        sourceRowIndexes: stage3Result.sourceRowIndexes,
+        previewCount: stage3Result.previewRows.length,
       });
 
       if (isExcloudPipelineDebugClient()) {
@@ -3427,7 +3708,9 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
       }
       
       // previewRows 상단 prepend 구조 적용
-      const newRowIds = stage3Result.previewRows.map(() => crypto.randomUUID());
+      const newRowIds = sourceLinked
+        ? [...sourceIds]
+        : stage3Result.previewRows.map(() => crypto.randomUUID());
       const previewRowsWithIds = stage3Result.previewRows.map((row, index) => ({
           rowId: newRowIds[index],
           data: row
@@ -3447,9 +3730,22 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
           ...previewRowsWithIds,
           ...prev
         ]);
-        setOrderStandardRowsByRowId((prev) =>
-          registerOrderSnapshotsForPreviewChunk(prev, newRowIds, stage2Result.rows ?? []),
-        );
+        if (sourceLinked) {
+          setOrderStandardRowsByRowId((prev) =>
+            registerOrderSnapshotsForPreviewChunk(prev, newRowIds, stage2Result.rows ?? []),
+          );
+          setCustomColumnsByRowId((prev) =>
+            registerCustomColumnsForPreviewChunk(
+              prev,
+              newRowIds,
+              stage2Result.customColumns ?? newRowIds.map(() => []),
+            ),
+          );
+        } else if (newRowIds.length > 0) {
+          setReconvertNotice(
+            '이번 파일은 표준 행과 미리보기 행을 안전하게 연결하지 못해 공유와 자동 재변환에서 제외했습니다. 현재 미리보기는 유지됩니다.',
+          );
+        }
         
         // 새로 생성된 행을 newRows에 추가
         setNewRows(prev => {
@@ -3492,6 +3788,8 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
         rowIds: newRowIds,
         previewRows: previewRowsWithIds,
         standardRows: stage2Result.rows ?? [],
+        customColumns: stage2Result.customColumns ?? [],
+        sourceLinked,
         courierHeaders: stage3Result.courierHeaders,
         unknownHeaders: stage2UnknownHeaders,
         unknownHeaderSamples: stage2UnknownHeaderSamples,
@@ -3540,10 +3838,19 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
       );
     }
 
-    const { courierHeaders: mergedCourierHeaders, previewRows: mergedPreviewRows } = result.mergeResult;
+    const { courierHeaders: mergedCourierHeaders, previewRows: mergedPreviewRows, sourceRowIndexes } = result.mergeResult;
+    const standardRowsForLink = result.orderStandardFile?.rows ?? [];
+    const sourceIds = standardRowsForLink.map(() => crypto.randomUUID());
+    const sourceLinked = linkPreviewRowsFromMerge({
+      standardRowIds: sourceIds,
+      sourceRowIndexes,
+      previewCount: mergedPreviewRows.length,
+    });
 
     // Stage3 결과를 현재 미리보기 상단에 추가
-    const newRowIds = mergedPreviewRows.map(() => crypto.randomUUID());
+    const newRowIds = sourceLinked
+      ? [...sourceIds]
+      : mergedPreviewRows.map(() => crypto.randomUUID());
     setPreviewRows(prev => [
       ...mergedPreviewRows.map((row, index) => ({
         rowId: newRowIds[index],
@@ -3552,13 +3859,26 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
       ...prev,
     ]);
     setOrderStandardFile(result.orderStandardFile);
-    setOrderStandardRowsByRowId((prev) =>
-      registerOrderSnapshotsForPreviewChunk(
-        prev,
-        newRowIds,
-        result.orderStandardFile?.rows ?? [],
-      ),
-    );
+    if (sourceLinked) {
+      setOrderStandardRowsByRowId((prev) =>
+        registerOrderSnapshotsForPreviewChunk(
+          prev,
+          newRowIds,
+          result.orderStandardFile?.rows ?? [],
+        ),
+      );
+      setCustomColumnsByRowId((prev) =>
+        registerCustomColumnsForPreviewChunk(
+          prev,
+          newRowIds,
+          result.orderStandardFile?.customColumns ?? newRowIds.map(() => []),
+        ),
+      );
+    } else if (newRowIds.length > 0) {
+      setReconvertNotice(
+        '이번 입력은 표준 행과 미리보기 행을 안전하게 연결하지 못해 공유와 자동 재변환에서 제외했습니다. 현재 미리보기는 유지됩니다.',
+      );
+    }
     
     // 새로 생성된 행을 newRows에 추가
     setNewRows(prev => {
@@ -3606,6 +3926,103 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
     [],
   );
 
+  const downloadSharedCourierExport = async () => {
+    if (orderSync.phase === 'error') {
+      alert('공통 주문을 읽지 못한 상태가 있어 다운로드를 멈추었습니다. 이 기기의 주문은 유지됩니다.');
+      return;
+    }
+    if (!templateBridgeFile || hasDirectHeaderMappings(templateBridgeFile)) {
+      alert('이 양식은 공통 다운로드에 연결하지 않습니다. 현재 미리보기는 유지됩니다.');
+      return;
+    }
+    if (templateBridgeFile.courierHeaders.length !== templateBridgeFile.mappedBaseHeaders.length) {
+      alert('택배 양식을 확인한 뒤 다시 다운로드하세요. 주문은 그대로 둡니다.');
+      return;
+    }
+    if (orderSync.pendingChanges > 0) {
+      alert('아직 서버에 저장되지 않은 변경이 있습니다. 동기화 후 다시 다운로드하세요.');
+      return;
+    }
+    const unlinked = sortedRows.filter(
+      (row) => !orderSync.linkedIds.includes(row.rowId) || !orderSync.revisions[row.rowId],
+    );
+    if (unlinked.length > 0) {
+      alert('공통 작업공간에 연결되지 않은 주문이 있어 다운로드를 멈추었습니다. 현재 미리보기는 유지됩니다.');
+      return;
+    }
+    if (!user) {
+      alert('로그인이 필요합니다.');
+      router.push('/auth/login');
+      return;
+    }
+    const input: CourierExportInput = pendingExportRef.current ?? {
+      requestId: `exp-${crypto.randomUUID()}`,
+      fileName: buildPreviewDownloadFileName(),
+      templateLabel: courierHeaders.slice(0, 3).join('/').slice(0, 80) || '택배 양식',
+      courierHeaders: [...templateBridgeFile.courierHeaders],
+      mappedBaseHeaders: [...templateBridgeFile.mappedBaseHeaders],
+      fixedInput: { ...fixedHeaderValues },
+      rows: sortedRows.map((row) => ({
+        rowId: row.rowId,
+        expectedRevision: orderSync.revisions[row.rowId] ?? 0,
+      })),
+      outputOverrides: Object.fromEntries(
+        sortedRows.map((row) => [row.rowId, { ...(userOverrides[row.rowId] ?? {}) }]),
+      ),
+    };
+    pendingExportRef.current = input;
+    try {
+      createPreviewDownloadWorkbook(
+        buildPreviewDownloadAoA(input.courierHeaders, sortedRows, input.outputOverrides),
+      );
+    } catch {
+      pendingExportRef.current = null;
+      alert('엑셀 파일을 만들지 못했습니다. 주문은 그대로 둡니다.');
+      return;
+    }
+    setDownloadStatus('processing');
+    let result = await postCourierExport(input);
+    const firstAttemptFailed = !result.ok;
+    if (!result.ok && (result.status === 0 || result.status >= 500)) {
+      result = await postCourierExport(input);
+    }
+    if (!result.ok) {
+      setDownloadStatus('idle');
+      if (result.status === 402) {
+        pendingExportRef.current = null;
+        alert('사용량이 부족합니다. 주문은 그대로 둡니다.');
+        return;
+      }
+      if (result.status === 409) {
+        pendingExportRef.current = null;
+        alert('다른 기기에서 주문이 바뀌었습니다. 최신 주문을 확인한 뒤 다시 다운로드하세요.');
+        orderSync.syncNow();
+        return;
+      }
+      alert('다운로드 결과를 확인하지 못했습니다. 주문은 그대로 둡니다. 같은 다운로드를 다시 누르면 이미 처리된 경우 포인트가 추가로 빠지지 않습니다.');
+      return;
+    }
+    pendingExportRef.current = null;
+    const completedNotice = '다운로드 처리는 완료되었습니다. 파일을 받지 못하셨다면 히스토리에서 다시 다운로드할 수 있습니다.';
+    let wroteFile = true;
+    try {
+      const workbook = createPreviewDownloadWorkbook([
+        result.body.snapshot.headers,
+        ...result.body.snapshot.rows,
+      ]);
+      XLSX.writeFile(workbook, result.body.fileName);
+    } catch {
+      wroteFile = false;
+      alert(completedNotice);
+    }
+    if (wroteFile && firstAttemptFailed) alert(completedNotice);
+    orderSync.markExported(result.body.completedRowIds);
+    if (typeof result.body.pointsRemaining === 'number') {
+      updatePoints(result.body.pointsRemaining);
+    }
+    setDownloadStatus('idle');
+  };
+
   const handleDownloadPreview = async () => {
     if (!courierHeaders || courierHeaders.length === 0) {
       alert("택배사 양식을 먼저 등록해주세요.");
@@ -3614,6 +4031,35 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
 
     if (!sortedRows || sortedRows.length === 0) {
       alert("다운로드할 주문 데이터가 없습니다.");
+      return;
+    }
+
+    const exportClientEnabled = orderExportEnabled;
+    const syncClientEnabled = orderWorkspaceEnabled;
+    const sharedDownloadBlock = courierSharedDownloadBlock({
+      syncClientEnabled,
+      exportClientEnabled,
+      macroVariant: isMacroVariant,
+    });
+    if (sharedDownloadBlock) {
+      alert(sharedDownloadBlock);
+      return;
+    }
+    const linkedLocalBlock = courierLinkedLocalDownloadBlock({
+      syncClientEnabled,
+      exportClientEnabled,
+      macroVariant: isMacroVariant,
+      linkedRowIds: orderSync.linkedIds.length > 0
+        ? orderSync.linkedIds
+        : (orderSyncPersist?.linkedRowIds ?? []),
+      previewRowIds: sortedRows.map((row) => row.rowId),
+    });
+    if (linkedLocalBlock) {
+      alert(linkedLocalBlock);
+      return;
+    }
+    if (exportClientEnabled) {
+      await downloadSharedCourierExport();
       return;
     }
 
@@ -3757,6 +4203,9 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
           // 🔥 기존 초기화 유지
           setPreviewRows([]);
           setOrderStandardRowsByRowId({});
+          setCustomColumnsByRowId({});
+          setOutputOverridesByTemplateId({});
+          setOrderStandardFile(null);
           setUserOverrides({});
           setSortConfig(null);
           setUnknownHeadersWarning([]);
@@ -3801,6 +4250,8 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
     resetBundleShippingUi();
     setPreviewRows([]);
     setOrderStandardRowsByRowId({});
+    setCustomColumnsByRowId({});
+    setOutputOverridesByTemplateId({});
     setCourierHeaders([]);
     setUserOverrides({});
     setSortConfig(null);
@@ -3873,6 +4324,25 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
           const deleted = selectedRows;
           setPreviewRows((prev) => prev.filter((row) => !deleted.includes(row.rowId)));
           setOrderStandardRowsByRowId((prev) => pruneOrderSnapshotsForRowIds(prev, deleted));
+          setCustomColumnsByRowId((prev) => {
+            const next = { ...prev };
+            for (const id of deleted) delete next[id];
+            return next;
+          });
+          setOutputOverridesByTemplateId((prev) => {
+            const next: Record<string, Record<string, Record<string, string>>> = {};
+            for (const [templateId, rows] of Object.entries(prev)) {
+              const kept = { ...rows };
+              for (const id of deleted) delete kept[id];
+              next[templateId] = kept;
+            }
+            return next;
+          });
+          setUserOverrides((prev) => {
+            const next = { ...prev };
+            for (const id of deleted) delete next[id];
+            return next;
+          });
           setSelectedRows([]);
           setIsDeleteModalOpen(false);
         }}
@@ -4536,6 +5006,57 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
                 : undefined
             }
           />
+          {reconvertNotice ? (
+            <p className="mt-2 text-xs leading-5 text-amber-800">{reconvertNotice}</p>
+          ) : null}
+          {!isMacroVariant && orderWorkspaceEnabled ? (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs leading-5 text-zinc-600">
+              <span>{orderSync.countLabel}</span>
+              <span>
+                {orderSync.phase === 'checking'
+                  ? '주문 동기화 확인 중'
+                  : orderSync.phase === 'saving'
+                    ? '주문 저장 중'
+                    : orderSync.phase === 'ready'
+                      ? '주문 동기화 완료'
+                      : orderSync.phase === 'local-only'
+                        ? '기기에만 저장된 주문'
+                        : orderSync.phase === 'conflict'
+                          ? '주문 충돌 확인 필요'
+                          : orderSync.phase === 'offline'
+                            ? '주문 저장 대기'
+                            : orderSync.phase === 'need-template'
+                              ? '양식 선택 필요'
+                              : '주문 동기화 확인 필요'}
+              </span>
+              <button
+                type="button"
+                onClick={orderSync.syncNow}
+                className="h-7 rounded border border-zinc-300 bg-white px-2 text-xs text-zinc-700"
+              >
+                지금 동기화
+              </button>
+              {orderSync.phase === 'local-only' || orderSync.phase === 'conflict' ? (
+                <button
+                  type="button"
+                  onClick={orderSync.adoptLocal}
+                  className="h-7 rounded border border-zinc-300 bg-white px-2 text-xs text-zinc-700"
+                >
+                  이 기기 주문 추가
+                </button>
+              ) : null}
+              {orderSync.phase === 'conflict' ? (
+                <button
+                  type="button"
+                  onClick={orderSync.useServer}
+                  className="h-7 rounded border border-zinc-300 bg-white px-2 text-xs text-zinc-700"
+                >
+                  서버 주문 보기
+                </button>
+              ) : null}
+              {orderSync.detail ? <span className="text-amber-800">{orderSync.detail}</span> : null}
+            </div>
+          ) : null}
           {isUsingDefaultCjTemplate && !isFormStatusChecking && !isMacroVariant && (
             <DefaultCjTemplateNotice
               variant="courier"

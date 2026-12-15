@@ -92,6 +92,8 @@ import {
 import { useUserStore, type Plan } from '@/app/store/userStore';
 import { shouldChargeDownloadPoints, hasProEntitlementClient } from '@/app/lib/feedback-event/client';
 import { useAuthAssetsReady } from '@/app/hooks/useAuthAssetsReady';
+import { useWorkspaceSettingsReady } from '@/app/lib/workspace-settings/use-workspace-settings-ready';
+import { noteLocalWorkspaceSettingEdited, WORKSPACE_SETTINGS_APPLIED_EVENT } from '@/app/lib/workspace-settings/sync-client';
 import { isExcloudPipelineDebugClient } from '@/app/lib/excloud-pipeline-debug';
 import { FREE_TEXT_INPUT_MAX_CHARS } from '@/app/lib/plan-limits';
 import {
@@ -134,6 +136,8 @@ import { useTrialFirstPreviewFormatNotice } from '@/app/hooks/useTrialFirstPrevi
 import {
   clearAllPreviewWorkspacesForScope,
   clearPreviewWorkspace,
+  hasPersistableWorkspaceInput,
+  loadPreviewWorkspace,
   migratePreviewWorkspaceGuestToUser,
 } from '@/app/lib/preview-workspace-session';
 import {
@@ -200,6 +204,7 @@ import {
   setDefaultCjAutoSeedOptOutForUserIds,
   setDefaultCjIntroAcknowledged,
 } from '@/app/lib/default-cj-courier-template';
+import { clearFormatTombstone, isDisplayOnlyFormatId, rememberFormatTombstone } from '@/app/lib/workspace-settings/format-catalog';
 import {
   TRIAL_DEFAULT_FORMAT_DISPLAY_NAME,
   TRIAL_EXTRA_SAMPLE_FORMATS,
@@ -472,6 +477,7 @@ function saveSimpleColumnMapForHeader(
   all[header] = map;
   const key = getLogisticsScopedKey(LOGISTICS_SIMPLE_COLUMN_MAPS_KEY, userId);
   localStorage.setItem(key, JSON.stringify(all));
+  noteLocalWorkspaceSettingEdited(LOGISTICS_SIMPLE_COLUMN_MAPS_KEY, userId ?? null);
 }
 
 function buildSimpleMapFromEditorRows(
@@ -512,6 +518,7 @@ function saveProductColumnMapForHeader(
   all[header] = map;
   const key = getLogisticsScopedKey(LOGISTICS_PRODUCT_COLUMN_MAPS_KEY, userId);
   localStorage.setItem(key, JSON.stringify(all));
+  noteLocalWorkspaceSettingEdited(LOGISTICS_PRODUCT_COLUMN_MAPS_KEY, userId ?? null);
 }
 
 function loadColumnAutoApplyByUser(
@@ -539,11 +546,14 @@ function saveColumnAutoApplyForHeader(
   const all = loadColumnAutoApplyByUser(userId);
   if (entry === null) {
     delete all[header];
+    rememberFormatTombstone(LOGISTICS_COLUMN_AUTO_APPLY_KEY, userId ?? null, header);
   } else {
     all[header] = entry;
+    clearFormatTombstone(LOGISTICS_COLUMN_AUTO_APPLY_KEY, userId ?? null, header);
   }
   const key = getLogisticsScopedKey(LOGISTICS_COLUMN_AUTO_APPLY_KEY, userId);
   localStorage.setItem(key, JSON.stringify(all));
+  noteLocalWorkspaceSettingEdited(LOGISTICS_COLUMN_AUTO_APPLY_KEY, userId ?? null);
 }
 
 function computeAutoColumnMappingApply(
@@ -1107,6 +1117,7 @@ const saveRecentExcelFormat = (
       ...(displayName?.trim() ? { displayName: displayName.trim() } : {}),
       ...(protectedFromDeletion ? { protectedFromDeletion: true } : {}),
     };
+    if (!trialMode) clearFormatTombstone(LOGISTICS_MAIN_KEYS.recentFormats, storageUserId, newFormat.id);
 
     const updatedFormats = [newFormat, ...formats];
     persistLogisticsRecentFormats(trialMode, storageUserId, updatedFormats);
@@ -1209,6 +1220,7 @@ export function LogisticsConvertClient({
     [templateStorageUserId, userId],
   );
   const authAssetsReady = useAuthAssetsReady();
+  const workspaceSettingsReady = useWorkspaceSettingsReady(userId);
   const [workspaceStorageHydrated, setWorkspaceStorageHydrated] = useState(false);
   const [isPreviewSessionRestoring, setIsPreviewSessionRestoring] = useState(true);
   const previewSessionEnabled =
@@ -2026,7 +2038,7 @@ export function LogisticsConvertClient({
       return;
     }
 
-    if (!authAssetsReady) {
+    if (!authAssetsReady || !workspaceSettingsReady) {
       setWorkspaceStorageHydrated(false);
       logisticsCourierHydratedRef.current = false;
       return;
@@ -2148,7 +2160,58 @@ export function LogisticsConvertClient({
     isCancelledRef.current = false;
     logisticsCourierHydratedRef.current = true;
     setWorkspaceStorageHydrated(true);
-  }, [trialMode, authAssetsReady, userId, templateScopeUserIds]);
+  }, [trialMode, authAssetsReady, workspaceSettingsReady, userId, templateScopeUserIds]);
+
+  useEffect(() => {
+    if (!workspaceSettingsReady || trialMode) return;
+    const onApplied = (event: Event) => {
+      const keys = (event as CustomEvent<{ keys?: string[] }>).detail?.keys ?? [];
+      if (keys.includes(LOGISTICS_MAIN_KEYS.recentFormats)) {
+        setRecentExcelFormats(loadRecentExcelFormats(false, userId));
+      }
+      if (keys.includes('logistics_recent_mapping_formats_v1') || keys.includes('logistics_selected_mapping_id_v1')) {
+        try {
+          const mappingKey = getLogisticsScopedKey(LOGISTICS_MAPPING_STORAGE_KEY, userId);
+          const selectedKey = getLogisticsScopedKey(LOGISTICS_MAPPING_SELECTED_KEY, userId);
+          const saved = localStorage.getItem(mappingKey);
+          if (saved) {
+            const parsed = JSON.parse(saved) as LogisticsMappingFileFormat[];
+            if (Array.isArray(parsed)) setRecentMappingFormats(parsed);
+          }
+          const selected = localStorage.getItem(selectedKey);
+          if (selected != null) setTempSelectedMappingId(selected);
+        } catch {
+          /* 화면 갱신 실패 시 로컬 값은 유지 */
+        }
+      }
+      const snap = loadPreviewWorkspace('logistics-convert', userId);
+      const previewActive = Boolean(
+        snap && (snap.previewRows.length > 0 || hasPersistableWorkspaceInput(snap.input)),
+      );
+      if (previewActive) return;
+      if (keys.includes(LOGISTICS_MAIN_KEYS.template)) {
+        setCourierUploadTemplate(loadCourierUploadTemplate(false, userId));
+      }
+      if (keys.includes(LOGISTICS_MAIN_KEYS.fixedHeaders)) {
+        try {
+          const raw = readLocalStorageWithLegacyMigrate(LOGISTICS_MAIN_KEYS.fixedHeaders, userId);
+          setFixedHeaderValues(raw ? JSON.parse(raw) : {});
+        } catch {
+          setFixedHeaderValues({});
+        }
+      }
+      if (keys.includes(LOGISTICS_MAIN_KEYS.bridge)) {
+        try {
+          const saved = readLocalStorageWithLegacyMigrate(LOGISTICS_MAIN_KEYS.bridge, userId);
+          setTemplateBridgeFile(saved ? JSON.parse(saved) : null);
+        } catch {
+          setTemplateBridgeFile(null);
+        }
+      }
+    };
+    window.addEventListener(WORKSPACE_SETTINGS_APPLIED_EVENT, onApplied);
+    return () => window.removeEventListener(WORKSPACE_SETTINGS_APPLIED_EVENT, onApplied);
+  }, [workspaceSettingsReady, trialMode, userId]);
 
   const activeTemplateHeaderNames = useMemo(() => {
     if (!isValidCourierTemplate(courierUploadTemplate) || !courierUploadTemplate) {
@@ -2198,7 +2261,6 @@ export function LogisticsConvertClient({
             seed.recentFormat,
             ...formats.filter((format) => format.id !== DEFAULT_CJ_FORMAT_ID),
           ];
-          persistLogisticsRecentFormats(false, userId, updatedFormats);
           setRecentExcelFormats(updatedFormats);
         }
       }
@@ -2226,7 +2288,6 @@ export function LogisticsConvertClient({
         (format) => format.id !== DEFAULT_CJ_FORMAT_ID,
       ),
     ];
-    persistLogisticsRecentFormats(false, userId, updatedFormats);
 
     setCourierUploadTemplate(seed.template);
     setTemplateBridgeFile(seed.bridgeFile);
@@ -2445,6 +2506,8 @@ export function LogisticsConvertClient({
     if (typeof window === 'undefined') return;
 
     // 체험판: 비로그인(guest)과 동일 키를 쓰면 과거 테스트 매핑 잔재가 그대로 보이므로 LS를 읽지 않음
+    if (!trialMode && !workspaceSettingsReady) return;
+
     if (trialMode) {
       setRecentMappingFormats([]);
       setTempSelectedMappingId('');
@@ -2484,7 +2547,7 @@ export function LogisticsConvertClient({
     } finally {
       setIsLogisticsMappingStorageHydrated(true);
     }
-  }, [userId, trialMode]);
+  }, [userId, trialMode, workspaceSettingsReady]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -2497,6 +2560,8 @@ export function LogisticsConvertClient({
       localStorage.setItem(mappingKey, JSON.stringify(recentMappingFormats));
       const hasSelected = recentMappingFormats.some((f) => f.id === tempSelectedMappingId);
       localStorage.setItem(mappingSelectedKey, hasSelected ? tempSelectedMappingId : '');
+      noteLocalWorkspaceSettingEdited('logistics_recent_mapping_formats_v1', userId);
+      noteLocalWorkspaceSettingEdited('logistics_selected_mapping_id_v1', userId);
     } catch (err) {
       // 저장 실패는 사용자가 이후 매핑을 다시 저장하면 되므로 “잔재 정리” 관점에서 조용히 무시
     }
@@ -4135,6 +4200,9 @@ export function LogisticsConvertClient({
         }
       }
       
+      if (!trialMode && !isDisplayOnlyFormatId(formatId)) {
+        rememberFormatTombstone(LOGISTICS_MAIN_KEYS.recentFormats, userId, formatId);
+      }
       const updatedFormats = formats.filter((format) => format.id !== formatId);
       persistLogisticsRecentFormats(trialMode, userId, updatedFormats);
       setRecentExcelFormats(updatedFormats);

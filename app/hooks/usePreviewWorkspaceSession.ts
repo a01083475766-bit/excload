@@ -55,6 +55,19 @@ type Options = {
   setInputSourceType?: (v: 'excel' | 'image' | 'text' | null) => void;
   setSessionInputCounts?: (v: InputSourceCounts) => void;
   setCourierInvoiceFileMeta?: (v: WorkspaceFileMetaSnapshot | null) => void;
+  orderStandardRowsByRowId?: Record<string, Record<string, string>>;
+  customColumnsByRowId?: Record<string, { sourceKey: string; header: string; value: string }[]>;
+  outputOverridesByTemplateId?: Record<string, Record<string, Record<string, string>>>;
+  activeTemplateId?: string | null;
+  orderSync?: PreviewWorkspaceSnapshot['orderSync'];
+  setOrderStandardRowsByRowId?: (v: Record<string, Record<string, string>>) => void;
+  setCustomColumnsByRowId?: (
+    v: Record<string, { sourceKey: string; header: string; value: string }[]>,
+  ) => void;
+  setOutputOverridesByTemplateId?: (
+    v: Record<string, Record<string, Record<string, string>>>,
+  ) => void;
+  setActiveTemplateId?: (v: string | null) => void;
 };
 
 function buildInputSnapshot(opts: Options): WorkspaceInputSnapshot | undefined {
@@ -137,6 +150,13 @@ export function usePreviewWorkspaceSession(opts: Options): void {
     if (persistInput) {
       payload.input = inputSnap;
     }
+    if (latest.setOrderStandardRowsByRowId) {
+      payload.orderStandardRowsByRowId = latest.orderStandardRowsByRowId ?? {};
+      payload.customColumnsByRowId = latest.customColumnsByRowId ?? {};
+      payload.outputOverridesByTemplateId = latest.outputOverridesByTemplateId ?? {};
+      payload.activeTemplateId = latest.activeTemplateId ?? null;
+      payload.orderSync = latest.orderSync;
+    }
     savePreviewWorkspace(latest.pageKey, latest.storageUserId, payload);
   };
 
@@ -172,6 +192,10 @@ export function usePreviewWorkspaceSession(opts: Options): void {
     setUserOverrides(snap.userOverrides ?? {});
     setCourierHeaders(headers);
     setSortConfig(snap.sortConfig ?? null);
+    optsRef.current.setOrderStandardRowsByRowId?.(snap.orderStandardRowsByRowId ?? {});
+    optsRef.current.setCustomColumnsByRowId?.(snap.customColumnsByRowId ?? {});
+    optsRef.current.setOutputOverridesByTemplateId?.(snap.outputOverridesByTemplateId ?? {});
+    optsRef.current.setActiveTemplateId?.(snap.activeTemplateId ?? null);
     restoreInputSnapshot(optsRef.current, snap.input);
     onSessionRestored?.(snap);
     onRestoreSettled?.(true);
@@ -210,6 +234,11 @@ export function usePreviewWorkspaceSession(opts: Options): void {
     opts.inputSourceType,
     opts.sessionInputCounts,
     opts.courierInvoiceFileMeta,
+    opts.orderStandardRowsByRowId,
+    opts.customColumnsByRowId,
+    opts.outputOverridesByTemplateId,
+    opts.activeTemplateId,
+    opts.orderSync,
   ]);
 
   useEffect(() => {

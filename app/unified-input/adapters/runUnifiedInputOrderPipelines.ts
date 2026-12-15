@@ -34,6 +34,8 @@ export interface UnifiedInputPipelineParams {
   fileSessionId?: string;
   /** Stage2 행 청크 진행(대용량 텍스트/이미지 경로) */
   onStage2ChunkProgress?: (completed: number, total: number) => void;
+  /** 사용자 열을 입력별로 구분하는 짧은 이름 */
+  sourceLabel?: string;
 }
 
 export interface UnifiedInputPipelineResult {
@@ -59,6 +61,7 @@ export async function runUnifiedInputOrderPipelines(
     fixedHeaderValues,
     fileSessionId,
     onStage2ChunkProgress,
+    sourceLabel,
   } = params;
   const isTrialContext = isTrialPageContext();
 
@@ -69,6 +72,7 @@ export async function runUnifiedInputOrderPipelines(
     {
       trialHeader: isTrialContext,
       onChunkProgress: onStage2ChunkProgress,
+      sourceLabel,
     },
   );
 

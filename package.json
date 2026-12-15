@@ -13,6 +13,7 @@
     "start": "next start",
     "db:migrate:deploy": "prisma migrate deploy",
     "order-transmission:test-db:check": "node scripts/check-shipment-transmission-test-db-env.mjs",
+    "workspace-sync:test-db:check": "node scripts/check-workspace-sync-test-db-env.mjs",
     "order-transmission:test-db:integration": "node scripts/run-shipment-transmission-db-integration.mjs",
     "capture:hero-gif": "node scripts/capture-hero-gif.mjs",
     "lint": "eslint",

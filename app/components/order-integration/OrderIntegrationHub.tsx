@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { useWorkspaceSettingsReady } from '@/app/lib/workspace-settings/use-workspace-settings-ready';
 import Link from 'next/link';
 import * as XLSX from 'xlsx';
 import {
@@ -243,10 +244,13 @@ export default function OrderIntegrationHub() {
     }
   }, [userId]);
 
+  const workspaceSettingsReady = useWorkspaceSettingsReady(userId);
+
   useEffect(() => {
+    if (!workspaceSettingsReady) return;
     setIsFormStatusChecking(true);
     refreshActiveTemplateStatus();
-  }, [refreshActiveTemplateStatus]);
+  }, [workspaceSettingsReady, refreshActiveTemplateStatus]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;

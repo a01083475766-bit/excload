@@ -44,6 +44,13 @@ export const BASE_HEADERS_ARRAY = [...BASE_HEADERS] as const;
  */
 export type StandardOrderRow = Record<string, string>;
 
+/** 기준헤더에 연결되지 않은 원본 열. 같은 헤더명이라도 파일마다 sourceKey가 다릅니다. */
+export type CustomColumnCell = {
+  sourceKey: string;
+  header: string;
+  value: string;
+};
+
 export interface OrderStandardFile {
   /** 기준헤더 배열 (고정) */
   baseHeaders: readonly string[];
@@ -53,6 +60,9 @@ export interface OrderStandardFile {
   
   /** 매핑 실패한 헤더 배열 */
   unknownHeaders: string[];
+
+  /** rows와 같은 순서. 미매핑 사용자 열의 셀 값이며 표준 행에는 넣지 않습니다. */
+  customColumns?: CustomColumnCell[][];
 }
 
 /** Stage2 API가 행 청크 후속 요청에 헤더 매핑을 재사용할 수 있게 내려주는 확장 필드 */
@@ -65,6 +75,8 @@ export type OrderPipelineRunOptions = {
   reuseHeaderMapping?: MappingResult;
   /** 헤더 매핑 감사 로그를 생성한 사용자 ID. 비회원/체험 요청은 null로 저장합니다. */
   auditUserId?: string | null;
+  /** 사용자 열을 파일별로 구분하는 짧은 이름. 원본 파일 본문은 포함하지 않습니다. */
+  sourceLabel?: string;
 };
 
 /**
@@ -73,6 +85,11 @@ export type OrderPipelineRunOptions = {
  * @param header - 원본 헤더
  * @returns 정규화된 헤더
  */
+function sanitizeCustomColumnSourceLabel(label: string | undefined): string {
+  const trimmed = String(label ?? '').replace(/[\u0000-\u001f]/g, ' ').trim();
+  return (trimmed || 'input').slice(0, 180);
+}
+
 function normalizeHeader(header: string): string {
   return header
     .replace(/\s/g, '')          // 공백 제거
@@ -406,12 +423,33 @@ export async function run(
     
     return transformedRow;
   });
+
+  const sourceLabel = sanitizeCustomColumnSourceLabel(options?.sourceLabel);
+  const customColumns: CustomColumnCell[][] = rows.map((row) => {
+    const cells: CustomColumnCell[] = [];
+    const seenHeaders = new Set<string>();
+    for (let i = 0; i < headers.length; i++) {
+      if (mappingResult.mappedBaseHeaders[i]) continue;
+      const header = String(headers[i] ?? '').trim();
+      if (!header || seenHeaders.has(header)) continue;
+      seenHeaders.add(header);
+      const value = coerceStage2CellValue(row[i], header);
+      if (!value) continue;
+      cells.push({
+        sourceKey: `${sourceLabel}\u001f${header}`,
+        header,
+        value,
+      });
+    }
+    return cells;
+  });
   
   // 3. OrderStandardFile 생성
   const orderStandardFile: OrderStandardFile = {
     baseHeaders: BASE_HEADERS_ARRAY,
     rows: transformedRows,
     unknownHeaders: unknownHeaders,
+    customColumns,
   };
   
   // 4. 출력 검증 체크포인트

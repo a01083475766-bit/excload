@@ -4,17 +4,38 @@
 
 export type OrderStandardRowsByRowId = Record<string, Record<string, string>>;
 
+export function previewChunkLengthsMatch(
+  rowIds: readonly string[],
+  rows: readonly unknown[],
+): boolean {
+  return rowIds.length > 0 && rowIds.length === rows.length && rowIds.every((id) => Boolean(id));
+}
+
 export function registerOrderSnapshotsForPreviewChunk(
   snapshots: OrderStandardRowsByRowId,
   rowIds: readonly string[],
   standardRows: readonly Record<string, string>[],
 ): OrderStandardRowsByRowId {
+  if (!previewChunkLengthsMatch(rowIds, standardRows)) return snapshots;
   const next = { ...snapshots };
   for (let i = 0; i < rowIds.length; i++) {
-    const rowId = rowIds[i];
+    const rowId = rowIds[i]!;
     const row = standardRows[i];
-    if (!rowId || !row) continue;
+    if (!row) return snapshots;
     next[rowId] = { ...row };
+  }
+  return next;
+}
+
+export function registerCustomColumnsForPreviewChunk<T>(
+  existing: Record<string, T[]>,
+  rowIds: readonly string[],
+  customColumns: readonly T[][],
+): Record<string, T[]> {
+  if (!previewChunkLengthsMatch(rowIds, customColumns)) return existing;
+  const next = { ...existing };
+  for (let i = 0; i < rowIds.length; i++) {
+    next[rowIds[i]!] = [...(customColumns[i] ?? [])];
   }
   return next;
 }

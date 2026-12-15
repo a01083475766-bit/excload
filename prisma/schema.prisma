@@ -155,6 +155,158 @@ model User {
   entitlements                 Entitlement[]
   voucherAuditLogs             VoucherAuditLog[]         @relation("VoucherAuditActor")
   paymentAttempts              PaymentAttempt[]
+  workspaceSettings            UserWorkspaceSetting[]
+  orderWorkspaces              UserOrderWorkspace[]
+  orderWorkspaceRequests       UserOrderRequest[]
+  orderWorkspaceRows           UserOrderRow[]
+  orderDispositions            UserOrderDisposition[]
+  orderExports                 UserOrderExport[]
+}
+
+/// 계정별 등록정보(양식·고정입력·상품코드). 주문 행·원본 파일은 저장하지 않는다.
+model UserWorkspaceSetting {
+  id                   String    @id @default(cuid())
+  userId               String
+  /// 허용 목록의 base key. 계정 접미사는 붙이지 않는다.
+  key                  String
+  payloadCiphertext    String?   @db.Text
+  payloadIv            String?
+  payloadAuthTag       String?
+  encryptionKeyVersion Int       @default(1)
+  /// 본문 SHA-256. 삭제 tombstone이 같은 내용을 다시 만들지 판별할 때 사용.
+  payloadHash          String?
+  revision             Int       @default(0)
+  lastRequestId        String?
+  updatedAt            DateTime  @updatedAt
+  deletedAt            DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, key])
+  @@index([userId])
+}
+
+/// 계정별 공통 주문 작업공간. 택배 주문만 kind=courier 로 사용한다.
+model UserOrderWorkspace {
+  id        String   @id @default(cuid())
+  userId    String
+  kind      String
+  cursor          Int      @default(0)
+  /// 삭제·완료 기록의 세대. 오래된 기기 요청을 거절할 때 사용한다.
+  generation      Int      @default(1)
+  /// 이 값보다 오래된 변경 커서는 증분 조회 대신 전체를 다시 받는다.
+  retainedCursor  Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user         User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  rows         UserOrderRow[]
+  requests     UserOrderRequest[]
+  dispositions UserOrderDisposition[]
+  exports      UserOrderExport[]
+
+  @@unique([userId, kind])
+  @@index([userId])
+}
+
+/// 추가·수정·삭제 요청의 재전송 기록. 평문 주문은 저장하지 않는다.
+model UserOrderRequest {
+  id          String   @id @default(cuid())
+  userId      String
+  workspaceId String
+  requestId   String
+  payloadHash String
+  resultJson  String   @db.Text
+  createdAt   DateTime @default(now())
+
+  user      User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace UserOrderWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, requestId])
+  @@index([workspaceId])
+}
+
+/// 표준 주문 행. 행 ID는 클라이언트 UUID이며 개인정보로 만들지 않는다.
+model UserOrderRow {
+  id                   String    @id
+  userId               String
+  workspaceId          String
+  batchRequestId       String
+  rowCiphertext        String?   @db.Text
+  rowIv                String?
+  rowAuthTag           String?
+  customCiphertext     String?   @db.Text
+  customIv             String?
+  customAuthTag        String?
+  encryptionKeyVersion Int       @default(1)
+  revision             Int       @default(1)
+  changeCursor         Int       @default(0)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+  deletedAt            DateTime?
+  expiresAt            DateTime
+
+  user      User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace UserOrderWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, changeCursor])
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+/// 개인정보 없는 처리 기록. 암호문이 지워진 뒤에도 같은 행 ID의 재생성을 막는다.
+model UserOrderDisposition {
+  rowId       String   @id
+  userId      String
+  workspaceId String
+  reason      String
+  exportId    String?
+  createdAt   DateTime @default(now())
+
+  user      User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace UserOrderWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+  @@index([userId])
+}
+
+/// 공통 다운로드 1건. 출력 결과는 암호문으로만 보관한다.
+model UserOrderExport {
+  id                   String   @id @default(cuid())
+  userId               String
+  workspaceId          String
+  requestId            String
+  payloadHash          String
+  fileName             String
+  templateLabel        String
+  orderCount           Int
+  pointsCharged        Int
+  pointHistoryId       String?
+  snapshotCiphertext   String   @db.Text
+  snapshotIv           String
+  snapshotAuthTag      String
+  encryptionKeyVersion Int      @default(1)
+  createdAt            DateTime @default(now())
+  expiresAt            DateTime
+
+  user      User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace UserOrderWorkspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  items     UserOrderExportItem[]
+
+  @@unique([userId, requestId])
+  @@index([userId, createdAt])
+  @@index([expiresAt])
+}
+
+model UserOrderExportItem {
+  exportId String
+  rowId    String
+  revision Int
+
+  export UserOrderExport @relation(fields: [exportId], references: [id], onDelete: Cascade)
+
+  @@id([exportId, rowId])
+  @@index([rowId])
 }
 
 enum OrderIntegrationProvider {

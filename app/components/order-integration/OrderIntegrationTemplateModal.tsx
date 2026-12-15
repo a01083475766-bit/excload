@@ -11,6 +11,7 @@ import {
   buildTemplateHeaderLogPayload,
   logTemplateHeaderUpload,
 } from '@/app/lib/template-header-log';
+import { isDisplayOnlyFormatId, rememberFormatTombstone } from '@/app/lib/workspace-settings/format-catalog';
 import {
   isDefaultCjSeedFormat,
   ORDER_DEFAULT_CJ_OPT_OUT_KEY,
@@ -200,6 +201,9 @@ export function OrderIntegrationTemplateModal({
         }
       }
 
+      if (!isDisplayOnlyFormatId(formatId)) {
+        rememberFormatTombstone('recent_excel_formats_v1', userId, formatId);
+      }
       const updated = formats.filter((format) => format.id !== formatId);
       saveRecentExcelFormatsList(updated, userId);
       setRecentFormats(updated);

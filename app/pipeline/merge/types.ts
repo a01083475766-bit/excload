@@ -41,6 +41,12 @@ export interface MergePipelineResult {
   /** 미리보기 행 데이터 배열 */
   previewRows: PreviewRow[];
 
+  /**
+   * previewRows와 같은 순서의 Stage3 입력 행 번호.
+   * 값이 위치와 같으면 그 출력 행은 해당 표준 행에서 직접 온 것이다.
+   */
+  sourceRowIndexes?: number[];
+
   /** 송장 병합 시 행별 매칭 판정 (orderData.rows와 동일 길이) */
   invoiceRowMatchStatuses?: InvoiceRowMatchStatus[];
 }

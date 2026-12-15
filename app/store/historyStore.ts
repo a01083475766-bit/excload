@@ -31,6 +31,9 @@ export interface HistorySession {
   downloadedFileName?: string; // 생성된 택배사 업로드용 파일명
   orderCount?: number; // 생성된 주문 건수
   resultRows?: any[]; // 변환된 주문 데이터 (히스토리 복원용)
+  /** 서버 공통 히스토리 ID. 로컬 저장소에는 넣지 않는다. */
+  sharedExportId?: string;
+  expiresAt?: string;
 }
 
 /** 구버전: 계정 미구분 저장 (한 브라우저에 하나) */

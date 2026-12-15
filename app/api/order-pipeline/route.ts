@@ -62,10 +62,16 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json();
     const prompt = (body as { prompt?: string | null })?.prompt;
-    const { fileSessionId, reuseHeaderMapping, ...cleanInputFile } = body as Record<string, unknown> & {
+    const { fileSessionId, reuseHeaderMapping, sourceLabel, ...cleanInputFile } = body as Record<
+      string,
+      unknown
+    > & {
       fileSessionId?: string;
       reuseHeaderMapping?: unknown;
+      sourceLabel?: unknown;
     };
+    const customColumnSourceLabel =
+      typeof sourceLabel === 'string' ? sourceLabel.slice(0, 180) : undefined;
 
     const isChunkFollowUp =
       reuseHeaderMapping !== undefined &&
@@ -142,8 +148,12 @@ export async function POST(request: NextRequest) {
         cleanInputFile as unknown as CleanInputFile,
         fileSessionId,
         reuseHeaderMapping
-          ? { reuseHeaderMapping: reuseHeaderMapping as MappingResult, auditUserId }
-          : { auditUserId },
+          ? {
+              reuseHeaderMapping: reuseHeaderMapping as MappingResult,
+              auditUserId,
+              sourceLabel: customColumnSourceLabel,
+            }
+          : { auditUserId, sourceLabel: customColumnSourceLabel },
       );
     } catch (error) {
       console.error('[Stage2 ERROR]');

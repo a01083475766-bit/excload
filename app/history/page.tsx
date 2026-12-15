@@ -6,6 +6,8 @@ import { useSession } from 'next-auth/react';
 import { Clock, Search, Filter, Calendar, FileText, Download, Trash2, ChevronDown, ChevronUp, X, Loader2 } from 'lucide-react';
 import { useHistoryStore } from '@/app/store/historyStore';
 import type { HistorySession } from '@/app/store/historyStore';
+import { fetchCourierExportFile, fetchCourierExportList } from '@/app/lib/order-workspace/export-client';
+import { useSyncCapability } from '@/app/components/SyncCapabilityProvider';
 import {
   countInputKindsInSession,
   formatInputCompositionSummary,
@@ -31,10 +33,15 @@ interface HistoryItem {
 export default function HistoryPage() {
   const router = useRouter();
   const { status, data: session } = useSession();
+  const syncCapability = useSyncCapability();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedFilter, setSelectedFilter] = useState<'all' | 'excel' | 'text' | 'image'>('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null); // 펼쳐진 히스토리 ID
+  const [serverExports, setServerExports] = useState<
+    { id: string; fileName: string; templateLabel: string; orderCount: number; createdAt: string; expiresAt: string }[]
+  >([]);
+  const [serverHistoryNotice, setServerHistoryNotice] = useState<string | null>(null);
   
   // 히스토리 스토어에서 세션 가져오기
   const sessions = useHistoryStore((state) => state.sessions);
@@ -55,6 +62,35 @@ export default function HistoryPage() {
     loadSessions();
   }, [status, session?.user?.id, setHistoryUserId, loadSessions]);
 
+  useEffect(() => {
+    if (status !== 'authenticated' || !syncCapability.ready) return;
+    if (!syncCapability.orderExport) {
+      setServerExports([]);
+      setServerHistoryNotice(null);
+      return;
+    }
+    const requestUserId = session?.user?.id ?? null;
+    let cancelled = false;
+    void fetchCourierExportList().then((result) => {
+      if (cancelled) return;
+      if (requestUserId && session?.user?.id !== requestUserId) return;
+      if (!result.ok) {
+        setServerExports([]);
+        setServerHistoryNotice(
+          result.status === 404
+            ? '공통 히스토리는 현재 이 계정에서 이용할 수 없습니다. 이 기기의 기존 기록은 유지됩니다.'
+            : '공통 히스토리를 불러오지 못했습니다. 이 기기의 기존 기록은 유지됩니다.',
+        );
+        return;
+      }
+      setServerHistoryNotice(null);
+      setServerExports(result.exports);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [status, syncCapability.ready, syncCapability.orderExport, session?.user?.id]);
+
   // 최근 작업 정렬 고정 (createdAt DESC)
   const sortedSessions = [...sessions].sort((a, b) => {
     const dateA = new Date(a.createdAt).getTime();
@@ -63,7 +99,24 @@ export default function HistoryPage() {
   });
 
   // HistorySession을 HistoryItem 형태로 변환 (세션 정보도 함께 저장)
-  const historyItemsWithSessions = sortedSessions.map((session: HistorySession) => {
+  const serverSessions: HistorySession[] = serverExports.map((item) => ({
+    id: `server:${item.id}`,
+    createdAt: item.createdAt,
+    sourceType: 'excel',
+    files: [],
+    senderInfo: null,
+    courier: item.templateLabel,
+    downloadedFileName: item.fileName,
+    orderCount: item.orderCount,
+    sharedExportId: item.id,
+    expiresAt: item.expiresAt,
+  }));
+  const visibleSessions = [
+    ...serverSessions,
+    ...sortedSessions.filter((item) => !serverSessions.some((server) => server.id === item.id)),
+  ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  const historyItemsWithSessions = visibleSessions.map((session: HistorySession) => {
     const inputKinds = getInputKindsFromSession(session);
     const title = session.downloadedFileName
       ? session.downloadedFileName.replace('.xlsx', '').replace('.xls', '')
@@ -230,8 +283,13 @@ export default function HistoryPage() {
       return;
     }
 
-    if (confirm(`선택한 ${selectedIds.length}개의 변환 내역을 삭제하시겠습니까?`)) {
-      removeSessions(selectedIds);
+    const localIds = selectedIds.filter((id) => !id.startsWith('server:'));
+    if (localIds.length === 0) {
+      alert('공통 히스토리는 보관 기간이 끝나면 삭제됩니다.');
+      return;
+    }
+    if (confirm(`선택한 ${localIds.length}개의 변환 내역을 삭제하시겠습니까?`)) {
+      removeSessions(localIds);
       setSelectedIds([]);
       // 펼쳐진 항목이 삭제되면 expandedId 초기화
       if (selectedIds.includes(expandedId || '')) {
@@ -241,13 +299,28 @@ export default function HistoryPage() {
   };
 
   // 히스토리 카드 클릭 (펼침/닫힘)
+  const [serverDetails, setServerDetails] = useState<Record<string, { headers: string[]; rows: string[][] }>>({});
+
   const handleCardClick = (id: string) => {
-    setExpandedId(expandedId === id ? null : id);
+    const next = expandedId === id ? null : id;
+    setExpandedId(next);
+    if (!next?.startsWith('server:') || serverDetails[next]) return;
+    void fetchCourierExportFile(next.slice('server:'.length)).then((file) => {
+      if (!file.ok) return;
+      setServerDetails((prev) => ({
+        ...prev,
+        [next]: { headers: file.snapshot.headers, rows: file.snapshot.rows },
+      }));
+    });
   };
 
   // 개별 삭제
   const handleDeleteItem = (id: string, e: React.MouseEvent) => {
     e.stopPropagation(); // 카드 클릭 이벤트 전파 방지
+    if (id.startsWith('server:')) {
+      alert('공통 히스토리는 보관 기간이 끝나면 삭제됩니다.');
+      return;
+    }
     if (confirm('이 변환 내역을 삭제하시겠습니까?')) {
       removeSession(id);
       if (expandedId === id) {
@@ -259,6 +332,23 @@ export default function HistoryPage() {
   // 재다운로드
   const handleRedownload = (session: HistorySession, e: React.MouseEvent) => {
     e.stopPropagation(); // 카드 클릭 이벤트 전파 방지
+    if (session.sharedExportId) {
+      void fetchCourierExportFile(session.sharedExportId).then((file) => {
+        if (!file.ok) {
+          alert(
+            file.status === 409
+              ? '다운로드 기록을 읽지 못했습니다. 기록은 삭제하지 않았고 포인트는 차감되지 않습니다.'
+              : '히스토리를 다시 받지 못했습니다. 포인트는 차감되지 않습니다.',
+          );
+          return;
+        }
+        const wb = XLSX.utils.book_new();
+        const ws = XLSX.utils.aoa_to_sheet([file.snapshot.headers, ...file.snapshot.rows]);
+        XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+        XLSX.writeFile(wb, file.fileName);
+      });
+      return;
+    }
     
     if (!session.resultRows || session.resultRows.length === 0) {
       alert('다운로드할 주문 데이터가 없습니다.');
@@ -336,7 +426,7 @@ export default function HistoryPage() {
         {/* 총 작업 수 표시 */}
         <div className="mb-4">
           <p className="text-sm text-zinc-600 dark:text-zinc-400">
-            총 변환 작업: <span className="font-semibold text-zinc-900 dark:text-zinc-100">{sessions.length}</span>건
+            총 변환 작업: <span className="font-semibold text-zinc-900 dark:text-zinc-100">{visibleSessions.length}</span>건
           </p>
         </div>
 
@@ -379,7 +469,8 @@ export default function HistoryPage() {
           
           {/* 보관 정책 안내 — 변환 내역만 브라우저 보관(설정·양식·매핑은 계정 DB 예정) */}
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-2 leading-relaxed">
-            변환 내역은 이 브라우저에 20일 동안만 저장됩니다.
+            변환 내역은 이 브라우저에 20일 동안만 저장됩니다. 공통 다운로드 기록은 계정에 20일 동안 보관됩니다.
+            {serverHistoryNotice ? ` ${serverHistoryNotice}` : ''}
             <br />
             방문 기록·쿠키·캐시·사이트 데이터를 삭제하면 변환 내역이 사라질 수 있으니,
             필요한 결과 파일은 미리 다운로드해 주세요.
@@ -467,6 +558,8 @@ export default function HistoryPage() {
                           <div className="flex items-center gap-1.5">
                             <Calendar className="w-4 h-4" />
                             <span>{formatDate(item.createdAt)}</span>
+                            {session?.expiresAt ? <span>보관 만료 {formatDate(session.expiresAt)}</span> : null}
+                            {session?.sharedExportId && session.courier ? <span>{session.courier}</span> : null}
                           </div>
                           <div className="flex items-center gap-1.5">
                             <FileText className="w-4 h-4" />
@@ -478,6 +571,42 @@ export default function HistoryPage() {
                   </div>
 
                   {/* 결과 테이블 영역 (펼침 시 표시) */}
+                  {isExpanded && session?.sharedExportId ? (
+                    <div className="border-t border-zinc-200 dark:border-zinc-800 p-4 lg:p-6">
+                      <h4 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 mb-2">다운로드 당시 결과</h4>
+                      {serverDetails[item.id] ? (
+                        <div className="overflow-x-auto overflow-y-auto" style={{ maxHeight: '400px' }}>
+                          <table className="text-sm border-collapse w-full">
+                            <thead>
+                              <tr>
+                                {serverDetails[item.id]!.headers.map((header) => (
+                                  <th key={header} className="border border-zinc-200 dark:border-zinc-800 px-2 py-1 text-left">{header}</th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {serverDetails[item.id]!.rows.map((row, rowIndex) => (
+                                <tr key={rowIndex}>
+                                  {row.map((cell, cellIndex) => (
+                                    <td key={cellIndex} className="border border-zinc-200 dark:border-zinc-800 px-2 py-1">{cell}</td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : (
+                        <p className="text-sm text-zinc-500">결과를 불러오는 중입니다.</p>
+                      )}
+                      <button
+                        onClick={(e) => handleRedownload(session, e)}
+                        className="mt-3 flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium text-sm transition-colors"
+                      >
+                        <Download className="w-4 h-4" />
+                        엑셀 다시 다운로드
+                      </button>
+                    </div>
+                  ) : null}
                   {isExpanded && session?.resultRows && session.resultRows.length > 0 && (
                     <div className="border-t border-zinc-200 dark:border-zinc-800">
                       {/* 결과 테이블 */}

@@ -86,6 +86,7 @@ export async function runMergePipeline({
   
   // STEP 2. rows 반복하여 PreviewRow 생성
   const previewRows: PreviewRow[] = [];
+  const sourceRowIndexes: number[] = [];
   
   for (let rowIndex = 0; rowIndex < stage3Source.rows.length; rowIndex++) {
     const standardRow = stage3Source.rows[rowIndex] as Record<string, string>;
@@ -106,6 +107,7 @@ export async function runMergePipeline({
     }
     
     previewRows.push(previewRow);
+    sourceRowIndexes.push(rowIndex);
   }
   
   // STEP 3. 출력 검증 체크포인트
@@ -122,6 +124,7 @@ export async function runMergePipeline({
   return {
     courierHeaders,
     previewRows,
+    sourceRowIndexes,
     invoiceRowMatchStatuses,
   };
 }

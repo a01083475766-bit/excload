@@ -4,6 +4,7 @@
  */
 
 import type { TemplateBridgeFile } from '@/app/pipeline/template/types';
+import { clearFormatTombstone } from '@/app/lib/workspace-settings/format-catalog';
 import {
   ORDER_CONVERT_KEYS,
   readLocalStorageWithLegacyMigrate,
@@ -143,6 +144,7 @@ export function saveRecentExcelFormat(input: {
       ...(input.displayName?.trim() ? { displayName: input.displayName.trim() } : {}),
       ...(input.protectedFromDeletion ? { protectedFromDeletion: true } : {}),
     };
+    clearFormatTombstone(ORDER_CONVERT_KEYS.recentFormats, input.userId, newFormat.id);
 
     const updatedFormats = [newFormat, ...formats];
     saveRecentExcelFormatsList(updatedFormats, input.userId);
@@ -210,7 +212,7 @@ export function updateFormatDisplayName(
   const formats = loadRecentExcelFormats(userId);
   const updated = formats.map((format) =>
     format.id === formatId
-      ? { ...format, displayName: displayName.trim() || undefined }
+      ? { ...format, displayName: displayName.trim() || undefined, createdAt: new Date().toISOString() }
       : format,
   );
   saveRecentExcelFormatsList(updated, userId);
