@@ -393,7 +393,7 @@ export async function callAIOnceForNormalization(
       const errorText = await response.text().catch(() => '');
       console.error('[callAIOnceForNormalization] /api/ai-gateway normalize-29 호출 실패:', {
         status: response.status,
-        errorText,
+        bodyBytes: errorText.length,
       });
       return createEmptyNormalizationResult();
     }

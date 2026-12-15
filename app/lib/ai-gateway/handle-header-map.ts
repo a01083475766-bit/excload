@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { withOpenAiStoreOptOut } from '@/app/lib/ai/openai-store-opt-out';
 
 const enableAIDebugLog = process.env.AI_DEBUG_LOG === 'true';
 
@@ -54,12 +55,13 @@ ${unknownHeaders.join(', ')}
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify({
-        model,
-        messages: [
-          {
-            role: 'system',
-            content: `당신은 주문/물류 템플릿 헤더를 시스템 기준헤더(BASE_HEADERS)로 매핑하는 전문가입니다.
+      body: JSON.stringify(
+        withOpenAiStoreOptOut(apiUrl, {
+          model,
+          messages: [
+            {
+              role: 'system',
+              content: `당신은 주문/물류 템플릿 헤더를 시스템 기준헤더(BASE_HEADERS)로 매핑하는 전문가입니다.
 
 입력은 "매핑 실패한 원본 헤더(unknownHeaders)" 입니다.
 목표는 각 원본 헤더를 BASE_HEADERS 중 가장 적합한 하나로 매핑하는 것입니다.
@@ -101,22 +103,23 @@ ${unknownHeaders.join(', ')}
   "원본헤더A": "기준헤더A",
   "원본헤더B": "기준헤더B"
 }`,
-          },
-          {
-            role: 'user',
-            content: prompt,
-          },
-        ],
-        temperature: 0.2,
-        response_format: { type: 'json_object' },
-      }),
+            },
+            {
+              role: 'user',
+              content: prompt,
+            },
+          ],
+          temperature: 0.2,
+          response_format: { type: 'json_object' },
+        }),
+      ),
     });
 
     if (!response.ok) {
       const errorText = await response.text();
       console.error('[AI Gateway] header-map API error:', {
         status: response.status,
-        errorText,
+        bodyBytes: errorText.length,
       });
       return NextResponse.json(
         { error: '헤더 매핑에 실패했습니다.' },

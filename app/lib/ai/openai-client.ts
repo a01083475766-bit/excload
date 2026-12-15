@@ -7,6 +7,10 @@
  * OpenAI API를 호출하여 헤더 매핑을 수행합니다.
  */
 
+import { withOpenAiStoreOptOut } from '@/app/lib/ai/openai-store-opt-out';
+
+const OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses';
+
 /**
  * OpenAI API를 호출하여 헤더 매핑을 수행합니다.
  * 
@@ -19,21 +23,26 @@ export async function callOpenAI(prompt: string): Promise<string> {
     throw new Error('시스템 설정 오류가 발생했습니다.');
   }
 
-  const response = await fetch('https://api.openai.com/v1/responses', {
+  const response = await fetch(OPENAI_RESPONSES_URL, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        model: process.env.AI_MODEL || 'gpt-4.1-mini',
-        input: prompt,
-      }),
+      body: JSON.stringify(
+        withOpenAiStoreOptOut(OPENAI_RESPONSES_URL, {
+          model: process.env.AI_MODEL || 'gpt-4.1-mini',
+          input: prompt,
+        }),
+      ),
     });
 
   if (!response.ok) {
     const errorText = await response.text();
-    console.error('[OpenAI ERROR]', errorText);
+    console.error('[OpenAI ERROR]', {
+      status: response.status,
+      bodyBytes: errorText.length,
+    });
     throw new Error('OpenAI API 호출 실패');
   }
 
@@ -61,7 +70,10 @@ export async function callOpenAI(prompt: string): Promise<string> {
   }
 
   if (!text) {
-    console.error('[OpenAI RAW RESPONSE]', JSON.stringify(data, null, 2));
+    console.error('[OpenAI PARSE FAILED]', {
+      hasOutputText: typeof data?.output_text === 'string',
+      outputItems: Array.isArray(data?.output) ? data.output.length : 0,
+    });
     throw new Error('OpenAI 응답 파싱 실패');
   }
 

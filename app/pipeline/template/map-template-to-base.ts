@@ -132,7 +132,7 @@ export async function mapTemplateToBase(
   fileSessionId?: string
 ): Promise<MappingResult> {
   console.log("===== mapTemplateToBase START =====");
-  console.log("headers:", courierHeaders);
+  console.log('[Stage1] headerCount:', courierHeaders.length);
   console.log("fileSessionId:", fileSessionId);
   
   // 파일 세션별 guard 초기화 (새 파일 처리 시작 시)
@@ -230,8 +230,7 @@ export async function mapTemplateToBase(
     }
   }
   
-    console.log('[Stage1] Unknown Headers:', unknownHeaders);
-  console.log('[Stage1] unknownHeaders.length:', unknownHeaders.length);
+  console.log('[Stage1] unknownHeaderCount:', unknownHeaders.length);
   
   // 2단계: unknownHeaders가 1개 이상일 경우 AI 호출
   // 헌법 준수: 1파일당 최대 1회 호출 보장
@@ -273,7 +272,11 @@ export async function mapTemplateToBase(
             unknownHeaders,
             baseHeaders: BASE_HEADERS,
           };
-          console.log('[AI GATEWAY REQUEST]', payload);
+          console.log('[AI GATEWAY REQUEST]', {
+            type: payload.type,
+            unknownHeaderCount: unknownHeaders.length,
+            baseHeaderCount: BASE_HEADERS.length,
+          });
 
           const response = await handleHeaderMap(
             payload,
@@ -286,7 +289,9 @@ export async function mapTemplateToBase(
           }
           
           aiMapping = await response.json();
-          console.log('[AI GATEWAY RESPONSE]', aiMapping);
+          console.log('[AI GATEWAY RESPONSE]', {
+            mappedCount: Object.keys(aiMapping ?? {}).length,
+          });
         } else {
           // 클라이언트 사이드: API 호출
         const payload = {
@@ -295,7 +300,12 @@ export async function mapTemplateToBase(
           baseHeaders: BASE_HEADERS,
           fileSessionId: fileSessionId,
         };
-        console.log('[AI GATEWAY REQUEST]', payload);
+        console.log('[AI GATEWAY REQUEST]', {
+          type: payload.type,
+          unknownHeaderCount: unknownHeaders.length,
+          baseHeaderCount: BASE_HEADERS.length,
+          hasFileSessionId: Boolean(fileSessionId),
+        });
 
         const response = await fetch('/api/ai-gateway', {
           method: 'POST',
@@ -310,7 +320,9 @@ export async function mapTemplateToBase(
         }
         
         aiMapping = await response.json();
-        console.log('[AI GATEWAY RESPONSE]', aiMapping);
+        console.log('[AI GATEWAY RESPONSE]', {
+          mappedCount: Object.keys(aiMapping ?? {}).length,
+        });
         }
       }
       
@@ -370,7 +382,9 @@ export async function mapTemplateToBase(
         }
       }
       
-      console.log('[Stage1] AI Mapping Result:', aiMapping);
+      console.log('[Stage1] AI Mapping Result:', {
+        mappedCount: Object.keys(aiMapping ?? {}).length,
+      });
     } catch (error) {
       console.error('[Stage2 INNER ERROR]', error);
       throw error;

@@ -50,7 +50,7 @@ export async function extractTemplateHeaders(file: File): Promise<string[]> {
   // 헤더 배열로 변환 (trim만, 빈 열·중복 열 위치 보존)
   const headers: string[] = headerRow.map((h: unknown) => String(h ?? '').trim());
   
-  console.log('[Stage1] Extracted Headers:', headers);
+  console.log('[Stage1] extractedHeaderCount:', headers.length);
   
   return headers;
 }

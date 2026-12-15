@@ -18,6 +18,7 @@ import {
   buildCommerceNewsletterUserContent,
 } from '@/app/lib/commerce-report/newsletter-prompt';
 import type { CommerceReportSettingsData, KeywordReferenceSummary } from '@/app/lib/commerce-report/types';
+import { buildNewsletterOpenAiBody } from '@/app/api/ai-gateway/openai-chat-body';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -162,16 +163,18 @@ async function callOpenAiForDraft(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userContent },
-        ],
-        temperature: 0.7,
-        max_tokens: 1800,
-        response_format: { type: 'json_object' },
-      }),
+      body: JSON.stringify(
+        buildNewsletterOpenAiBody(apiUrl, {
+          model,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userContent },
+          ],
+          temperature: 0.7,
+          max_tokens: 1800,
+          response_format: { type: 'json_object' },
+        }),
+      ),
     });
   } catch (err) {
     console.error('[CommerceNewsletterDraft] fetch failed', err instanceof Error ? err.message : 'unknown');

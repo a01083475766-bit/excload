@@ -19,6 +19,7 @@ import { buildNormalize29SystemPrompt } from '@/app/lib/normalize-29/prompts';
 import { getNormalize29AiCallParams } from '@/app/lib/normalize-29/ai-call-params';
 import { enrichOrdersWithLabeledSender } from '@/app/lib/normalize-29/enrich-sender-from-labeled-lines';
 import { handleHeaderMap } from '@/app/lib/ai-gateway/handle-header-map';
+import { buildNormalize29OpenAiBody } from '@/app/api/ai-gateway/openai-chat-body';
 
 const enableAIDebugLog = process.env.AI_DEBUG_LOG === 'true';
 
@@ -203,23 +204,25 @@ async function handleNormalize29(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: text },
-        ],
-        temperature: 0,
-        max_tokens: maxTokens,
-        response_format: { type: 'json_object' },
-      }),
+      body: JSON.stringify(
+        buildNormalize29OpenAiBody(apiUrl, {
+          model,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: text },
+          ],
+          temperature: 0,
+          max_tokens: maxTokens,
+          response_format: { type: 'json_object' },
+        }),
+      ),
     });
 
     if (!response.ok) {
       const errorText = await response.text();
       console.error('[AI Gateway] normalize-29 API error:', {
         status: response.status,
-        errorText,
+        bodyBytes: errorText.length,
       });
       return NextResponse.json(
         {
