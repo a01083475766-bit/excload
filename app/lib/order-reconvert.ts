@@ -95,9 +95,25 @@ export function linkPreviewRowsFromMerge(input: {
 const LINK_IDENTITY_FACTS = ['받는사람', '받는사람주소1', '상품명', '수량'] as const;
 
 /**
- * 행 수가 같다는 이유만으로 표준 행과 미리보기를 연결하지 않습니다.
- * 양식에 매핑된 수취인·주소·상품·수량 중 하나 이상이 같은 위치에서 일치해야 합니다.
+ * 공유 연결은 Stage3 출처 번호가 표준 행 순서와 같을 때만 허용합니다.
+ * 수취인·주소·상품·수량이 같아 보여도 출처가 없으면 연결하지 않습니다.
  */
+export function canShareStandardPreviewRows(input: {
+  template: TemplateBridgeFile | null | undefined;
+  standardRowIds: readonly string[];
+  sourceRowIndexes: readonly number[] | undefined;
+  standardRows: readonly Record<string, string>[];
+  previewRows: readonly Record<string, string>[];
+}): boolean {
+  void input.template;
+  void input.standardRows;
+  return linkPreviewRowsFromMerge({
+    standardRowIds: input.standardRowIds,
+    sourceRowIndexes: input.sourceRowIndexes,
+    previewCount: input.previewRows.length,
+  });
+}
+
 export function standardPreviewIdentityAligns(
   template: TemplateBridgeFile | null | undefined,
   standardRows: readonly Record<string, string>[],

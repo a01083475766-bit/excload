@@ -147,10 +147,15 @@ import {
   applyOrderFactEdit,
   mappedBaseHeaderForCourierHeader,
   outputOverridesWithoutOrderFacts,
-  linkPreviewRowsFromMerge,
+  canShareStandardPreviewRows,
   reconvertStandardPreview,
   isOrderFactBaseHeader,
 } from '@/app/lib/order-reconvert';
+import { buildShareableStandardRowsFromDirectInput } from '@/app/lib/order-workspace/direct-share';
+import {
+  clearOrderSyncDisplay,
+  publishOrderSyncDisplay,
+} from '@/app/lib/order-workspace/order-sync-display';
 import { postCourierExport } from '@/app/lib/order-workspace/export-client';
 import type { CourierExportInput } from '@/app/lib/order-workspace/export-service';
 import {
@@ -1678,6 +1683,27 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
     setCourierHeaders,
     onPersist: setOrderSyncPersist,
   });
+
+  useEffect(() => {
+    if (isMacroVariant || !orderWorkspaceEnabled) {
+      clearOrderSyncDisplay();
+      return;
+    }
+    publishOrderSyncDisplay({
+      active: true,
+      phase: orderSync.phase,
+      pendingChanges: orderSync.pendingChanges,
+      unsharedCount: orderSync.unsharedCount,
+    });
+    return () => clearOrderSyncDisplay();
+  }, [isMacroVariant, orderWorkspaceEnabled, orderSync.phase, orderSync.pendingChanges, orderSync.unsharedCount]);
+
+  useEffect(() => {
+    if (isMacroVariant || !orderWorkspaceEnabled) return;
+    const onRetry = () => orderSync.syncNow();
+    window.addEventListener('excload-order-sync-retry', onRetry);
+    return () => window.removeEventListener('excload-order-sync-retry', onRetry);
+  }, [isMacroVariant, orderWorkspaceEnabled, orderSync]);
 
   useClearPreviewOnBridgeChange(templateBridgeFile, handleTemplateBridgeChanged);
 
@@ -3303,12 +3329,17 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
         setDirectSourceHeaderMismatch(
           getDirectSourceHeaderMismatch(activeTemplateBridgeFile, cleanInputFile.headers),
         );
-        const standardRows = buildStandardRowsFromBaseHeaderMatrix(
+        const matrixRows = buildStandardRowsFromBaseHeaderMatrix(
           cleanInputFile.headers,
           cleanInputFile.rows,
         );
+        const standardRows = buildShareableStandardRowsFromDirectInput({
+          headers: cleanInputFile.headers,
+          rows: cleanInputFile.rows,
+          template: activeTemplateBridgeFile,
+        });
         const mergedPreviewRows = buildDirectPreviewRowsFromStandardRows(
-          standardRows,
+          matrixRows,
           activeTemplateBridgeFile,
           fixedHeaderValues,
         );
@@ -3322,6 +3353,18 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
         setUnknownHeaderSamples({});
         setPreviewRows((prev) => [...previewRowsWithIds, ...prev]);
         setOrderStandardFile(null);
+        if (standardRows && standardRows.length === newRowIds.length) {
+          setOrderStandardRowsByRowId((prev) =>
+            registerOrderSnapshotsForPreviewChunk(prev, newRowIds, standardRows),
+          );
+          setCustomColumnsByRowId((prev) =>
+            registerCustomColumnsForPreviewChunk(prev, newRowIds, newRowIds.map(() => [])),
+          );
+        } else if (newRowIds.length > 0) {
+          setReconvertNotice(
+            '이번 입력은 표준 행과 미리보기 행을 안전하게 연결하지 못해 공유와 자동 재변환에서 제외했습니다. 현재 미리보기는 유지됩니다.',
+          );
+        }
         setNewRows((prev) => {
           const updated = new Set(prev);
           newRowIds.forEach((id) => updated.add(id));
@@ -3523,6 +3566,11 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
         activeTemplateBridgeFile,
         fixedHeaderValues,
       );
+      const directStandardRows = buildShareableStandardRowsFromDirectInput({
+        headers: cleanInputFile.headers,
+        rows: cleanInputFile.rows,
+        template: activeTemplateBridgeFile,
+      });
       const newRowIds = directPreviewRows.map(() => crypto.randomUUID());
       const previewRowsWithIds = directPreviewRows.map((row, index) => ({
         rowId: newRowIds[index]!,
@@ -3544,6 +3592,18 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
 
       if (appendPreview) {
         setPreviewRows((prev) => [...previewRowsWithIds, ...prev]);
+        if (directStandardRows && directStandardRows.length === newRowIds.length) {
+          setOrderStandardRowsByRowId((prev) =>
+            registerOrderSnapshotsForPreviewChunk(prev, newRowIds, directStandardRows),
+          );
+          setCustomColumnsByRowId((prev) =>
+            registerCustomColumnsForPreviewChunk(prev, newRowIds, newRowIds.map(() => [])),
+          );
+        } else if (newRowIds.length > 0) {
+          setReconvertNotice(
+            '이번 파일은 표준 주문 행으로 저장하지 못했습니다. 양식을 바꾸면 기존 미리보기를 유지하고 자동 재변환은 하지 않습니다.',
+          );
+        }
         setNewRows((prev) => {
           const updated = new Set(prev);
           newRowIds.forEach((id) => updated.add(id));
@@ -3574,9 +3634,9 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
         file,
         rowIds: newRowIds,
         previewRows: previewRowsWithIds,
-        standardRows: [],
-        customColumns: [],
-        sourceLinked: false,
+        standardRows: directStandardRows ?? [],
+        customColumns: newRowIds.map(() => []),
+        sourceLinked: Boolean(directStandardRows && directStandardRows.length === newRowIds.length),
         courierHeaders: activeTemplateBridgeFile.courierHeaders,
         unknownHeaders: [],
         unknownHeaderSamples: {},
@@ -3668,10 +3728,12 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
         orderData: stage2Result, // ❗ 누적 전체 아님, 현재 파일의 stage2Result만 전달
         fixedInput: fixedHeaderValues,
       });
-      const sourceLinked = linkPreviewRowsFromMerge({
+      const sourceLinked = canShareStandardPreviewRows({
+        template: activeTemplateBridgeFile,
         standardRowIds: sourceIds,
         sourceRowIndexes: stage3Result.sourceRowIndexes,
-        previewCount: stage3Result.previewRows.length,
+        standardRows: standardRowsForLink,
+        previewRows: stage3Result.previewRows,
       });
 
       if (isExcloudPipelineDebugClient()) {
@@ -3841,10 +3903,12 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
     const { courierHeaders: mergedCourierHeaders, previewRows: mergedPreviewRows, sourceRowIndexes } = result.mergeResult;
     const standardRowsForLink = result.orderStandardFile?.rows ?? [];
     const sourceIds = standardRowsForLink.map(() => crypto.randomUUID());
-    const sourceLinked = linkPreviewRowsFromMerge({
+    const sourceLinked = canShareStandardPreviewRows({
+      template: templateBridgeFile,
       standardRowIds: sourceIds,
       sourceRowIndexes,
-      previewCount: mergedPreviewRows.length,
+      standardRows: standardRowsForLink,
+      previewRows: mergedPreviewRows,
     });
 
     // Stage3 결과를 현재 미리보기 상단에 추가
@@ -3939,7 +4003,7 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
       alert('택배 양식을 확인한 뒤 다시 다운로드하세요. 주문은 그대로 둡니다.');
       return;
     }
-    if (orderSync.pendingChanges > 0) {
+    if (orderSync.pendingChanges > 0 || orderSync.unsharedCount > 0) {
       alert('아직 서버에 저장되지 않은 변경이 있습니다. 동기화 후 다시 다운로드하세요.');
       return;
     }
@@ -5013,29 +5077,31 @@ export function OrderConvertClient({ variant = 'courier' }: OrderConvertClientPr
             <div className="mt-2 flex flex-wrap items-center gap-2 text-xs leading-5 text-zinc-600">
               <span>{orderSync.countLabel}</span>
               <span>
-                {orderSync.phase === 'checking'
-                  ? '주문 동기화 확인 중'
-                  : orderSync.phase === 'saving'
-                    ? '주문 저장 중'
+                {orderSync.phase === 'checking' || orderSync.phase === 'saving'
+                  ? '자동 동기화 중'
+                    : orderSync.phase === 'ready' && orderSync.unsharedCount > 0
+                    ? '기기에만 저장된 주문'
                     : orderSync.phase === 'ready'
-                      ? '주문 동기화 완료'
-                      : orderSync.phase === 'local-only'
-                        ? '기기에만 저장된 주문'
-                        : orderSync.phase === 'conflict'
-                          ? '주문 충돌 확인 필요'
-                          : orderSync.phase === 'offline'
-                            ? '주문 저장 대기'
-                            : orderSync.phase === 'need-template'
-                              ? '양식 선택 필요'
-                              : '주문 동기화 확인 필요'}
+                    ? '자동 동기화 완료'
+                    : orderSync.phase === 'local-only'
+                      ? '기기에만 저장된 주문'
+                      : orderSync.phase === 'conflict'
+                        ? '주문 충돌 확인 필요'
+                        : orderSync.phase === 'offline'
+                          ? '인터넷 연결 대기 중'
+                          : orderSync.phase === 'need-template'
+                            ? '양식 선택 필요'
+                            : '동기화 실패 — 다시 시도'}
               </span>
-              <button
-                type="button"
-                onClick={orderSync.syncNow}
-                className="h-7 rounded border border-zinc-300 bg-white px-2 text-xs text-zinc-700"
-              >
-                지금 동기화
-              </button>
+              {orderSync.phase === 'offline' || orderSync.phase === 'error' ? (
+                <button
+                  type="button"
+                  onClick={orderSync.syncNow}
+                  className="h-7 rounded border border-zinc-300 bg-white px-2 text-xs text-zinc-700"
+                >
+                  다시 시도
+                </button>
+              ) : null}
               {orderSync.phase === 'local-only' || orderSync.phase === 'conflict' ? (
                 <button
                   type="button"

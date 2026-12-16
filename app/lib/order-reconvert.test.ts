@@ -6,6 +6,7 @@ import {
   outputOverridesWithoutOrderFacts,
   projectCustomColumnsOntoPreview,
   linkPreviewRowsFromMerge,
+  canShareStandardPreviewRows,
   reconvertStandardPreview,
   standardPreviewIdentityAligns,
 } from '@/app/lib/order-reconvert';
@@ -72,6 +73,105 @@ function snapshot(partial: Record<string, string>): Record<string, string> {
 }
 
 describe('표준 주문 행 보존과 양식 재변환', () => {
+  it('출처 번호가 없으면 수취인 정보가 같아도 공유 연결하지 않는다', () => {
+    const ids = ['11111111-1111-4111-8111-111111111111'];
+    const standard = [snapshot({ 받는사람: '김1', 받는사람주소1: '서울1', 상품명: '사과', 수량: '1' })];
+    const preview = [{ 수취인: '김1', 주소: '서울1', 상품: '사과', 수량: '1' }];
+    expect(canShareStandardPreviewRows({
+      template: cj,
+      standardRowIds: ids,
+      sourceRowIndexes: undefined,
+      standardRows: standard,
+      previewRows: preview,
+    })).toBe(false);
+    expect(standardPreviewIdentityAligns(cj, standard, preview)).toBe(true);
+  });
+
+  it('같은 수취인이라도 상품이 다르거나 수량이 다르면 수취인만으로 같은 행으로 보지 않는다', () => {
+    const ids = [
+      '11111111-1111-4111-8111-111111111111',
+      '22222222-2222-4222-8222-222222222222',
+    ];
+    const sameRecipientDifferentProduct = [
+      snapshot({ 받는사람: '김하나', 받는사람전화1: '01011112222', 받는사람주소1: '서울시 테스트구 1', 상품명: '사과', 수량: '1' }),
+      snapshot({ 받는사람: '김하나', 받는사람전화1: '01011112222', 받는사람주소1: '서울시 테스트구 1', 상품명: '배', 수량: '1' }),
+    ];
+    const sameRecipientDifferentQty = [
+      snapshot({ 받는사람: '김하나', 받는사람주소1: '서울시 테스트구 1', 상품명: '사과', 수량: '1' }),
+      snapshot({ 받는사람: '김하나', 받는사람주소1: '서울시 테스트구 1', 상품명: '사과', 수량: '2' }),
+    ];
+    const identicalDisplay = [
+      snapshot({ 받는사람: '김하나', 받는사람주소1: '서울시 테스트구 1', 상품명: '사과', 수량: '1', 주문번호: 'A-1' }),
+      snapshot({ 받는사람: '김하나', 받는사람주소1: '서울시 테스트구 1', 상품명: '사과', 수량: '1', 주문번호: 'A-2' }),
+    ];
+    const previewOf = (rows: Record<string, string>[]) =>
+      rows.map((row) => ({
+        수취인: row.받는사람 ?? '',
+        주소: row.받는사람주소1 ?? '',
+        상품: row.상품명 ?? '',
+        수량: row.수량 ?? '',
+      }));
+
+    expect(canShareStandardPreviewRows({
+      template: cj,
+      standardRowIds: ids,
+      sourceRowIndexes: undefined,
+      standardRows: sameRecipientDifferentProduct,
+      previewRows: previewOf(sameRecipientDifferentProduct),
+    })).toBe(false);
+    expect(standardPreviewIdentityAligns(
+      cj,
+      sameRecipientDifferentProduct,
+      previewOf(sameRecipientDifferentProduct).reverse(),
+    )).toBe(false);
+
+    expect(canShareStandardPreviewRows({
+      template: cj,
+      standardRowIds: ids,
+      sourceRowIndexes: undefined,
+      standardRows: sameRecipientDifferentQty,
+      previewRows: previewOf(sameRecipientDifferentQty),
+    })).toBe(false);
+
+    expect(standardPreviewIdentityAligns(cj, identicalDisplay, previewOf(identicalDisplay))).toBe(true);
+    expect(canShareStandardPreviewRows({
+      template: cj,
+      standardRowIds: ids,
+      sourceRowIndexes: undefined,
+      standardRows: identicalDisplay,
+      previewRows: previewOf(identicalDisplay),
+    })).toBe(false);
+    expect(canShareStandardPreviewRows({
+      template: cj,
+      standardRowIds: ids,
+      sourceRowIndexes: [0, 1],
+      standardRows: identicalDisplay,
+      previewRows: previewOf(identicalDisplay),
+    })).toBe(true);
+  });
+
+  it('출처 번호가 순서대로면 묶음배송·정렬 후에도 신규 청크를 별개 행으로 연결한다', () => {
+    const bundle = [
+      snapshot({ 받는사람: '김하나', 받는사람주소1: '서울', 상품명: '사과', 수량: '1', 묶음배송번호: 'B-9' }),
+      snapshot({ 받는사람: '김하나', 받는사람주소1: '서울', 상품명: '배', 수량: '2', 묶음배송번호: 'B-9' }),
+    ];
+    const ids = [
+      '11111111-1111-4111-8111-111111111111',
+      '22222222-2222-4222-8222-222222222222',
+    ];
+    expect(canShareStandardPreviewRows({
+      template: cj,
+      standardRowIds: ids,
+      sourceRowIndexes: [0, 1],
+      standardRows: bundle,
+      previewRows: [
+        { 수취인: '김하나', 주소: '서울', 상품: '사과', 수량: '1' },
+        { 수취인: '김하나', 주소: '서울', 상품: '배', 수량: '2' },
+      ],
+    })).toBe(true);
+    expect(new Set(ids).size).toBe(2);
+  });
+
   it('같은 상품명과 수량이어도 출처 번호가 어긋나면 연결하지 않는다', () => {
     const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
     expect(linkPreviewRowsFromMerge({
@@ -251,6 +351,51 @@ describe('표준 주문 행 보존과 양식 재변환', () => {
     expect(both.r1?.[0]?.value).toBe('하나');
     expect(both.r2?.[0]?.sourceKey).toBe('b\u001f메모');
     expect(registerCustomColumnsForPreviewChunk(both, ['r3'], [[], []])).toEqual(both);
+  });
+
+  it('기존 행을 지우거나 파일을 이어서 첨부해도 이전 스냅샷과 섞지 않는다', () => {
+    const existing = registerOrderSnapshotsForPreviewChunk({}, ['old-1', 'old-2'], [
+      snapshot({ 받는사람: '기존1', 상품명: '사과', 수량: '1' }),
+      snapshot({ 받는사람: '기존2', 상품명: '배', 수량: '1' }),
+    ]);
+    const afterDelete = pruneOrderSnapshotsForRowIds(existing, ['old-1']);
+    const afterAppend = registerOrderSnapshotsForPreviewChunk(afterDelete, ['new-1'], [
+      snapshot({ 받는사람: '신규', 상품명: '감', 수량: '3' }),
+    ]);
+    expect(afterAppend['old-2']?.상품명).toBe('배');
+    expect(afterAppend['new-1']?.상품명).toBe('감');
+    expect(afterAppend['old-1']).toBeUndefined();
+    expect(Object.keys(afterAppend)).toHaveLength(2);
+  });
+
+  it('사용자 지정 열 매핑과 상품코드 변환 후에도 출처 번호가 있으면 연결한다', () => {
+    const custom = bridge(
+      ['받으실분', '배송지', '품명', '개수', '코드', '송하인'],
+      ['받는사람', '받는사람주소1', '상품명', '수량', '상품코드', '보내는사람'],
+    );
+    const ids = ['11111111-1111-4111-8111-111111111111'];
+    const standard = [snapshot({
+      받는사람: '테스트수취',
+      받는사람주소1: '서울',
+      상품명: '변환후상품',
+      수량: '2',
+      상품코드: 'SKU-2',
+      보내는사람: '',
+    })];
+    expect(canShareStandardPreviewRows({
+      template: custom,
+      standardRowIds: ids,
+      sourceRowIndexes: [0],
+      standardRows: standard,
+      previewRows: [{ 받으실분: '테스트수취', 배송지: '서울', 품명: '변환후상품', 개수: '2', 코드: 'SKU-2', 송하인: '고정발송' }],
+    })).toBe(true);
+    expect(canShareStandardPreviewRows({
+      template: custom,
+      standardRowIds: ids,
+      sourceRowIndexes: undefined,
+      standardRows: standard,
+      previewRows: [{ 받으실분: '테스트수취', 배송지: '서울', 품명: '변환후상품', 개수: '2', 코드: 'SKU-2', 송하인: '고정발송' }],
+    })).toBe(false);
   });
 });
 

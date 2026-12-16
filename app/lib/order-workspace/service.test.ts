@@ -399,4 +399,158 @@ describe('order workspace link and download guard', () => {
       }),
     ).toBeNull();
   });
+
+  it('두 기기가 번갈아 추가하면 공통 작업공간 건수가 6·9·11로 늘어난다', async () => {
+    process.env.EXCLOAD_ORDER_WORKSPACE_KEY = Buffer.alloc(32, 9).toString('base64');
+    const store = new MemoryStore();
+    const ids = (count: number, prefix: string) =>
+      Array.from({ length: count }, (_, index) => `aaaaaaaa-aaaa-4aaa-8aaa-${prefix}${String(index).padStart(11, '0')}`);
+    const pcFirst = ids(6, '1');
+    await mutateOrderWorkspace(store, 'user-a', {
+      kind: 'courier',
+      requestId: 'pc-first-append-01',
+      operation: 'append',
+      rows: pcFirst.map((rowId, index) => ({
+        rowId,
+        standardRow: { 받는사람: `피씨${index + 1}`, 수량: '1' },
+        customColumns: [],
+      })),
+    });
+    const mobileView = await listOrderWorkspace(store, 'user-a', 'courier', null);
+    expect(mobileView.rows.filter((row) => !row.deleted)).toHaveLength(6);
+
+    const mobileAdd = ids(3, '2');
+    await mutateOrderWorkspace(store, 'user-a', {
+      kind: 'courier',
+      requestId: 'mobile-add-append-01',
+      operation: 'append',
+      rows: mobileAdd.map((rowId, index) => ({
+        rowId,
+        standardRow: { 받는사람: `모바일${index + 1}`, 수량: '1' },
+        customColumns: [],
+      })),
+    });
+    const afterMobile = await listOrderWorkspace(store, 'user-a', 'courier', mobileView.cursor);
+    expect(afterMobile.rows.filter((row) => !row.deleted)).toHaveLength(3);
+    const bothNine = await listOrderWorkspace(store, 'user-a', 'courier', null);
+    expect(bothNine.rows.filter((row) => !row.deleted)).toHaveLength(9);
+
+    const pcAdd = ids(2, '3');
+    await mutateOrderWorkspace(store, 'user-a', {
+      kind: 'courier',
+      requestId: 'pc-second-append-01',
+      operation: 'append',
+      rows: pcAdd.map((rowId, index) => ({
+        rowId,
+        standardRow: { 받는사람: `추가${index + 1}`, 수량: '1' },
+        customColumns: [],
+      })),
+    });
+    const bothEleven = await listOrderWorkspace(store, 'user-a', 'courier', null);
+    expect(bothEleven.rows.filter((row) => !row.deleted)).toHaveLength(11);
+
+    const concurrentA = ids(1, '4')[0]!;
+    const concurrentB = ids(1, '5')[0]!;
+    await Promise.all([
+      mutateOrderWorkspace(store, 'user-a', {
+        kind: 'courier',
+        requestId: 'concurrent-append-a1',
+        operation: 'append',
+        rows: [{ rowId: concurrentA, standardRow: { 받는사람: '동시A' }, customColumns: [] }],
+      }),
+      mutateOrderWorkspace(store, 'user-a', {
+        kind: 'courier',
+        requestId: 'concurrent-append-b1',
+        operation: 'append',
+        rows: [{ rowId: concurrentB, standardRow: { 받는사람: '동시B' }, customColumns: [] }],
+      }),
+    ]);
+    const afterConcurrent = await listOrderWorkspace(store, 'user-a', 'courier', null);
+    expect(afterConcurrent.rows.filter((row) => !row.deleted)).toHaveLength(13);
+
+    await mutateOrderWorkspace(store, 'user-a', {
+      kind: 'courier',
+      requestId: 'edit-pc-row-0001',
+      operation: 'patch',
+      rows: [{ rowId: pcFirst[0]!, expectedRevision: 1, standardRow: { 받는사람: '수정됨', 수량: '1' }, customColumns: [] }],
+    });
+    await mutateOrderWorkspace(store, 'user-a', {
+      kind: 'courier',
+      requestId: 'delete-mobile-01',
+      operation: 'delete',
+      rows: [{ rowId: mobileAdd[0]!, expectedRevision: 1 }],
+    });
+    const afterEdit = await listOrderWorkspace(store, 'user-a', 'courier', null);
+    expect(afterEdit.rows.find((row) => row.rowId === pcFirst[0])?.standardRow?.받는사람).toBe('수정됨');
+    expect(afterEdit.rows.some((row) => row.rowId === mobileAdd[0] && !row.deleted)).toBe(false);
+    expect(afterEdit.rows.filter((row) => !row.deleted)).toHaveLength(12);
+
+    const otherAccount = await listOrderWorkspace(store, 'user-b', 'courier', null);
+    expect(otherAccount.rows).toHaveLength(0);
+  });
+
+  it('저장 응답 cursor로 건너뛰면 동시 추가가 빠지고 이전 cursor로 보면 모두 온다', async () => {
+    process.env.EXCLOAD_ORDER_WORKSPACE_KEY = Buffer.alloc(32, 9).toString('base64');
+    const store = new MemoryStore();
+    await mutateOrderWorkspace(store, 'user-a', {
+      kind: 'courier',
+      requestId: 'seed-cursor-1',
+      operation: 'append',
+      rows: [{ rowId: ROW, standardRow: { 받는사람: '기존' }, customColumns: [] }],
+    });
+    const before = await listOrderWorkspace(store, 'user-a', 'courier', null);
+    const remote = await mutateOrderWorkspace(store, 'user-a', {
+      kind: 'courier',
+      requestId: 'remote-cursor-1',
+      operation: 'append',
+      rows: [{ rowId: ROW_B, standardRow: { 받는사람: '원격추가' }, customColumns: [] }],
+    });
+    const localId = '33333333-3333-4333-8333-333333333333';
+    const local = await mutateOrderWorkspace(store, 'user-a', {
+      kind: 'courier',
+      requestId: 'local-cursor-1',
+      operation: 'append',
+      rows: [{ rowId: localId, standardRow: { 받는사람: '로컬추가' }, customColumns: [] }],
+    });
+    const skipped = await listOrderWorkspace(store, 'user-a', 'courier', local.cursor);
+    expect(skipped.rows.some((row) => row.rowId === ROW_B)).toBe(false);
+    const recovered = await listOrderWorkspace(store, 'user-a', 'courier', before.cursor);
+    expect(recovered.rows.map((row) => row.rowId).sort()).toEqual([ROW_B, localId].sort());
+    const skippedRemote = await listOrderWorkspace(store, 'user-a', 'courier', remote.cursor);
+    expect(skippedRemote.rows.some((row) => row.rowId === ROW_B)).toBe(false);
+    expect(skippedRemote.rows.some((row) => row.rowId === localId)).toBe(true);
+    expect(remote.cursor).toBeLessThan(local.cursor);
+  });
+
+  it('동시 수정과 삭제는 revision 충돌로 한쪽을 덮지 않는다', async () => {
+    process.env.EXCLOAD_ORDER_WORKSPACE_KEY = Buffer.alloc(32, 9).toString('base64');
+    const store = new MemoryStore();
+    await mutateOrderWorkspace(store, 'user-a', {
+      kind: 'courier',
+      requestId: 'conflict-seed-1',
+      operation: 'append',
+      rows: [{ rowId: ROW, standardRow: { 받는사람: '원본', 수량: '1' }, customColumns: [] }],
+    });
+    const results = await Promise.allSettled([
+      mutateOrderWorkspace(store, 'user-a', {
+        kind: 'courier',
+        requestId: 'conflict-edit-1',
+        operation: 'patch',
+        rows: [{ rowId: ROW, expectedRevision: 1, standardRow: { 받는사람: '수정A', 수량: '1' }, customColumns: [] }],
+      }),
+      mutateOrderWorkspace(store, 'user-a', {
+        kind: 'courier',
+        requestId: 'conflict-delete-1',
+        operation: 'delete',
+        rows: [{ rowId: ROW, expectedRevision: 1 }],
+      }),
+    ]);
+    expect(results.filter((item) => item.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((item) => item.status === 'rejected')).toHaveLength(1);
+    const listed = await listOrderWorkspace(store, 'user-a', 'courier', null);
+    const live = listed.rows.find((row) => row.rowId === ROW && !row.deleted);
+    const deleted = listed.rows.find((row) => row.rowId === ROW && row.deleted);
+    expect(Boolean(live) !== Boolean(deleted)).toBe(true);
+    if (live) expect(live.standardRow?.받는사람).toBe('수정A');
+  });
 });

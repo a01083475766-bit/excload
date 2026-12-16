@@ -7,17 +7,12 @@ import {
   requestWorkspaceSettingsRefresh,
   resolveWorkspaceSettingConflict,
   subscribeWorkspaceSettingsStatus,
-  type WorkspaceSyncPhase,
 } from '@/app/lib/workspace-settings/sync-client';
-
-const PHASE_LABEL: Record<WorkspaceSyncPhase, string> = {
-  checking: '동기화 확인 중',
-  synced: '동기화 완료',
-  saving: '저장 중',
-  'local-only': '기기에만 저장됨',
-  conflict: '충돌 확인 필요',
-  blocked: '일부 설정은 기기에만 저장됨',
-};
+import {
+  getOrderSyncDisplay,
+  subscribeOrderSyncDisplay,
+} from '@/app/lib/order-workspace/order-sync-display';
+import { combineSyncStatus } from '@/app/lib/sync-audience/combined-status';
 
 export default function WorkspaceSettingsSyncBar() {
   const capability = useSyncCapability();
@@ -27,27 +22,45 @@ export default function WorkspaceSettingsSyncBar() {
     getWorkspaceSettingsStatus,
     getWorkspaceSettingsStatus,
   );
+  const orderDisplay = useSyncExternalStore(
+    subscribeOrderSyncDisplay,
+    getOrderSyncDisplay,
+    getOrderSyncDisplay,
+  );
   const [open, setOpen] = useState(false);
+  const orderActive = Boolean(capability.orderWorkspace && orderDisplay.active);
+  const combined = combineSyncStatus({
+    settingsPhase: snapshot.phase,
+    orderPhase: orderDisplay.phase,
+    orderActive,
+    pendingChanges: orderDisplay.pendingChanges,
+    unsharedCount: orderDisplay.unsharedCount,
+  });
 
-  if (!capability.ready || !capability.workspaceSettings || !userId) return null;
+  if (!capability.ready || !userId) return null;
+  if (!capability.workspaceSettings && !orderActive) return null;
 
-  const label = PHASE_LABEL[snapshot.phase];
   const blockedNote =
     snapshot.blockedKeys.length > 0 ? '용량이 크거나 주문 정보가 포함되었거나 형식이 다른 설정은 서버에 올리지 않았습니다.' : '';
 
   return (
     <div className="border-b border-zinc-200 bg-zinc-50 px-3 py-1 text-xs text-zinc-600">
       <div className="mx-auto flex max-w-[1200px] items-center gap-2">
-        <span>{label}</span>
+        <span>{combined.label}</span>
         {snapshot.notice ? <span className="text-zinc-500">{snapshot.notice}</span> : null}
         {blockedNote ? <span className="text-zinc-500">{blockedNote}</span> : null}
-        <button
-          type="button"
-          className="border border-zinc-300 bg-white px-2 py-0.5 text-xs text-zinc-800"
-          onClick={() => requestWorkspaceSettingsRefresh({ force: true })}
-        >
-          지금 동기화
-        </button>
+        {combined.showRetry ? (
+          <button
+            type="button"
+            className="border border-zinc-300 bg-white px-2 py-0.5 text-xs text-zinc-800"
+            onClick={() => {
+              requestWorkspaceSettingsRefresh({ force: true });
+              window.dispatchEvent(new Event('excload-order-sync-retry'));
+            }}
+          >
+            다시 시도
+          </button>
+        ) : null}
         {snapshot.phase === 'conflict' ? (
           <button
             type="button"

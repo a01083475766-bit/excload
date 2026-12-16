@@ -1,23 +1,27 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { canonicalJson } from '@/app/lib/workspace-settings/canonical';
 import { reconvertStandardPreview } from '@/app/lib/order-reconvert';
 import type { TemplateBridgeFile } from '@/app/pipeline/template/types';
 import type { CustomColumnCell } from '@/app/pipeline/order/order-pipeline';
 import { decideInitialLink, planStaleRecovery, type OrderSyncPersist, type SyncPhase } from '@/app/lib/order-workspace/persist';
 import { fetchOrderWorkspace, postOrderMutation, type RemoteOrderRow } from '@/app/lib/order-workspace/sync-client';
+import {
+  canAutoAdoptLocalOrders,
+  countUnsharedPreviewRows,
+  factKey,
+  planOrderOutboxChanges,
+} from '@/app/lib/order-workspace/outbox-plan';
+import { templateUsesDirectHeaderMappings } from '@/app/lib/order-workspace/direct-share';
+import { buildDirectPreviewRowsFromStandardRows } from '@/app/lib/user-custom-format-direct-base-mapping';
 
 type PreviewRow = { rowId: string; data: Record<string, string> };
 
 const POLL_MS = 12_000;
+const RETRY_MS = 12_000;
 
 function requestId(): string {
   return `ord-${crypto.randomUUID()}`;
-}
-
-function factKey(row: Record<string, string> | undefined): string {
-  return canonicalJson(row ?? {});
 }
 
 export function useOrderWorkspaceSync(args: {
@@ -45,6 +49,7 @@ export function useOrderWorkspaceSync(args: {
   revisions: Record<string, number>;
   linkedIds: string[];
   pendingChanges: number;
+  unsharedCount: number;
   markExported: (ids: string[]) => void;
 } {
   const argsRef = useRef(args);
@@ -66,6 +71,8 @@ export function useOrderWorkspaceSync(args: {
   const [initialized, setInitialized] = useState(false);
   const [serverIds, setServerIds] = useState<string[]>([]);
   const [generation, setGeneration] = useState(1);
+  const [flushNonce, setFlushNonce] = useState(0);
+  const initialLocalIdsRef = useRef<string[]>([]);
 
   const persist = useCallback(() => {
     argsRef.current.onPersist({
@@ -90,13 +97,24 @@ export function useOrderWorkspaceSync(args: {
       return;
     }
     const rebuilt = activeRows.length
-      ? await reconvertStandardPreview({
-          template: current.template,
-          rowIds: activeRows.map((row) => row.rowId),
-          snapshots: Object.fromEntries(activeRows.map((row) => [row.rowId, row.standardRow!])),
-          customColumnsByRowId: Object.fromEntries(activeRows.map((row) => [row.rowId, row.customColumns])),
-          fixedInput: current.fixedInput,
-        })
+      ? templateUsesDirectHeaderMappings(current.template)
+        ? {
+            ok: true as const,
+            previewRows: buildDirectPreviewRowsFromStandardRows(
+              activeRows.map((row) => row.standardRow!),
+              current.template,
+              current.fixedInput,
+            ),
+            unusedCustomHeaders: [] as string[],
+            ambiguousCustomHeaders: [] as string[],
+          }
+        : await reconvertStandardPreview({
+            template: current.template,
+            rowIds: activeRows.map((row) => row.rowId),
+            snapshots: Object.fromEntries(activeRows.map((row) => [row.rowId, row.standardRow!])),
+            customColumnsByRowId: Object.fromEntries(activeRows.map((row) => [row.rowId, row.customColumns])),
+            fixedInput: current.fixedInput,
+          })
       : { ok: true as const, previewRows: [], unusedCustomHeaders: [], ambiguousCustomHeaders: [] };
     if (!rebuilt.ok) {
       setPhase('error');
@@ -132,6 +150,11 @@ export function useOrderWorkspaceSync(args: {
     const nextSnapshots = { ...(full ? {} : current.snapshots) };
     const nextCustom = { ...(full ? {} : current.customColumns) };
     for (const row of rows) {
+      if (row.rowId === editing) {
+        if (current.snapshots[row.rowId]) nextSnapshots[row.rowId] = current.snapshots[row.rowId];
+        if (current.customColumns[row.rowId]) nextCustom[row.rowId] = current.customColumns[row.rowId];
+        continue;
+      }
       if (row.deleted) {
         if (row.rowId !== editing) {
           delete nextSnapshots[row.rowId];
@@ -230,6 +253,29 @@ export function useOrderWorkspaceSync(args: {
       initializedRef.current = true;
       setServerIds(serverActive);
       if (decision === 'local-only') {
+        initialLocalIdsRef.current = current.previewRows.map((row) => row.rowId);
+        if (canAutoAdoptLocalOrders({
+          previewIds: current.previewRows.map((row) => row.rowId),
+          snapshots: current.snapshots,
+        })) {
+          setPhase('saving');
+          setDetail(null);
+          setOutbox((prev) => [
+            ...prev,
+            {
+              requestId: requestId(),
+              issuedAt: new Date().toISOString(),
+              workspaceGeneration: generation,
+              operation: 'append',
+              rows: current.previewRows.map((row) => ({
+                rowId: row.rowId,
+                standardRow: current.snapshots[row.rowId],
+                customColumns: current.customColumns[row.rowId] ?? [],
+              })),
+            },
+          ]);
+          return;
+        }
         setPhase('local-only');
         setDetail('이 기기에만 저장된 주문이 있습니다. 공통 작업공간에 추가하려면 아래 버튼을 누르세요.');
         return;
@@ -254,7 +300,7 @@ export function useOrderWorkspaceSync(args: {
     }
     if (listed.body.rows.length > 0) await applyRemote(listed.body.rows, false);
     else setPhase(outbox.length > 0 ? 'saving' : 'ready');
-  }, [applyRemote, cursor, outbox.length]);
+  }, [applyRemote, cursor, generation, outbox.length]);
 
   useEffect(() => {
     if (!args.active || args.restored == null) return;
@@ -275,60 +321,39 @@ export function useOrderWorkspaceSync(args: {
   }, [args.active, args.restored, args.userId, pull]);
 
   useEffect(() => {
-    if (!args.active || !initialized || phase === 'local-only' || phase === 'conflict' || phase === 'need-template') {
+    if (!args.active || !initialized || phase === 'conflict' || phase === 'need-template') {
       return;
     }
     if (applyingRef.current) {
       applyingRef.current = false;
       for (const [rowId, row] of Object.entries(args.snapshots)) hashesRef.current[rowId] = factKey(row);
-      return;
     }
-    const previewIds = new Set(args.previewRows.map((row) => row.rowId));
-    const queued = new Set(outbox.flatMap((item) => item.rows.map((row) => row.rowId)));
-    const additions = args.previewRows.filter(
-      (row) => args.snapshots[row.rowId] && !linked.includes(row.rowId) && !queued.has(row.rowId) && !serverIds.includes(row.rowId),
-    );
-    const patches = linked.filter((rowId) => {
-      if (!previewIds.has(rowId) || queued.has(rowId) || args.editingRowId === rowId) return false;
-      return factKey(args.snapshots[rowId]) !== (hashesRef.current[rowId] ?? '');
+    const initialLocal = new Set(initialLocalIdsRef.current);
+    const allowedNewIds = phase === 'local-only'
+      ? new Set(args.previewRows.map((row) => row.rowId).filter((id) => !initialLocal.has(id)))
+      : null;
+    const planned = planOrderOutboxChanges({
+      previewRows: args.previewRows,
+      snapshots: args.snapshots,
+      customColumns: args.customColumns,
+      linked,
+      serverIds,
+      outbox,
+      revisions,
+      hashes: hashesRef.current,
+      editingRowId: args.editingRowId,
+      generation,
+      issuedAt: new Date().toISOString(),
+      nextRequestId: requestId,
+      allowedNewIds,
     });
-    const deletions = linked.filter((rowId) => !previewIds.has(rowId) && !queued.has(rowId));
-    if (additions.length === 0 && patches.length === 0 && deletions.length === 0) return;
-    setOutbox((prev) => [
-      ...prev,
-      ...additions.map((row) => ({
-        requestId: requestId(),
-        issuedAt: new Date().toISOString(),
-        workspaceGeneration: generation,
-        operation: 'append' as const,
-        rows: [{
-          rowId: row.rowId,
-          standardRow: args.snapshots[row.rowId],
-          customColumns: args.customColumns[row.rowId] ?? [],
-        }],
-      })),
-      ...patches.map((rowId) => ({
-        requestId: requestId(),
-        issuedAt: new Date().toISOString(),
-        workspaceGeneration: generation,
-        operation: 'patch' as const,
-        rows: [{
-          rowId,
-          expectedRevision: revisions[rowId] ?? 1,
-          standardRow: args.snapshots[rowId],
-          customColumns: args.customColumns[rowId] ?? [],
-        }],
-      })),
-      ...deletions.map((rowId) => ({
-        requestId: requestId(),
-        issuedAt: new Date().toISOString(),
-        workspaceGeneration: generation,
-        operation: 'delete' as const,
-        rows: [{ rowId, expectedRevision: revisions[rowId] ?? 1 }],
-      })),
-    ]);
-    for (const row of additions) hashesRef.current[row.rowId] = factKey(args.snapshots[row.rowId]);
-    for (const rowId of patches) hashesRef.current[rowId] = factKey(args.snapshots[rowId]);
+    if (planned.length === 0) return;
+    setOutbox((prev) => [...prev, ...planned]);
+    for (const item of planned) {
+      for (const row of item.rows) {
+        if (row.standardRow) hashesRef.current[row.rowId] = factKey(row.standardRow);
+      }
+    }
   }, [
     args.active,
     args.customColumns,
@@ -399,10 +424,14 @@ export function useOrderWorkspaceSync(args: {
         );
         if (result.status === 409) {
           setOutbox((prev) => prev.filter((entry) => entry.requestId !== item.requestId));
+        } else {
+          window.setTimeout(() => setFlushNonce((value) => value + 1), RETRY_MS);
         }
         return;
       }
-      setCursor(result.cursor);
+      // 저장 응답의 cursor로 바로 올리면, 그사이 다른 기기가 먼저 저장한 변경을 건너뛴다.
+      // 다음 조회의 이전 cursor로 변경분을 받아 반영한 뒤에 cursor를 갱신한다.
+      void pull(false);
       setRevisions((prev) => {
         const next = { ...prev };
         for (const row of result.rows) next[row.rowId] = row.revision;
@@ -427,7 +456,7 @@ export function useOrderWorkspaceSync(args: {
       setOutbox((prev) => prev.filter((entry) => entry.requestId !== item.requestId));
       setPhase('ready');
     });
-  }, [args.active, args.userId, outbox]);
+  }, [args.active, args.userId, flushNonce, outbox]);
 
   useEffect(() => {
     if (!args.active) return;
@@ -439,12 +468,16 @@ export function useOrderWorkspaceSync(args: {
     const onVisible = () => {
       if (document.visibilityState === 'visible') void pull(false);
     };
+    const onOnline = () => {
+      setFlushNonce((value) => value + 1);
+      void pull(false);
+    };
     window.addEventListener('visibilitychange', onVisible);
-    window.addEventListener('online', onVisible);
+    window.addEventListener('online', onOnline);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('online', onVisible);
+      window.removeEventListener('online', onOnline);
     };
   }, [args.active, pull]);
 
@@ -510,12 +543,19 @@ export function useOrderWorkspaceSync(args: {
     phase: args.active ? phase : 'ready',
     detail: args.active ? detail : null,
     countLabel: `전체 작업 주문 ${args.previewRows.length}건`,
-    syncNow: () => void pull(false),
+    syncNow: () => {
+      setFlushNonce((value) => value + 1);
+      void pull(false);
+    },
     adoptLocal,
     useServer,
     revisions,
     linkedIds: linked,
     pendingChanges: outbox.length,
+    unsharedCount: countUnsharedPreviewRows({
+      previewIds: args.previewRows.map((row) => row.rowId),
+      snapshots: args.snapshots,
+    }),
     markExported,
   };
 }
